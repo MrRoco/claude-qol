@@ -1230,3 +1230,137 @@ test("the failed row clips its error at half width; the buttons stay whole", asy
     });
   }
 });
+
+test("a reply that is not a handoff is not saved and cannot start a fresh chat", async ($, on) => {
+  const engine = world(on);
+
+  for (const answer of [
+    "The handoff is above; let me know if anything is missing.",
+    "## Summary\nAll tests pass.",
+    // A heading named in running text is no heading.
+    "I wrote the # Handoff and ## Goal parts above.",
+  ]) {
+    engine.reset();
+    await runFresh($, engine);
+    await answerHandoff($, engine, answer);
+    expect(engine.writes).toEqual([]);
+
+    for (const surface of SURFACES) {
+      await onBand($, surface, async (ui) => {
+        expect((await ui.find({ type: "Text", text: /✗/ }))?.text).toBe(
+          "✗ Claude's reply was not a handoff. Try /fresh again.",
+        );
+        expect(await ui.find({ type: "Button", key: "fresh" })).toBeUndefined();
+        expect(await ui.find({ type: "Button", key: "copy" })).toBeUndefined();
+        expect(await ui.find({ type: "Button", key: "close" })).toBeDefined();
+      });
+    }
+  }
+
+  // The failed row does not block another try.
+  await runFresh($, engine);
+  await answerHandoff($, engine);
+  expect(engine.writes.length).toBe(2);
+});
+
+test("a handoff without its title, or after an opening line, is still saved", async ($, on) => {
+  const engine = world(on);
+
+  for (const answer of [
+    "## Goal\nShip it.\n\n## Next steps\n1. Test.",
+    `Here is the handoff.\n\n${HANDOFF}`,
+  ]) {
+    engine.reset();
+    await runFresh($, engine);
+    await answerHandoff($, engine, answer);
+    expect(engine.writes[1]?.text.endsWith(`${answer}\n`)).toBe(true);
+    await onBand($, "terminal", async (ui) => {
+      await ui.press({ key: "cancel" });
+    });
+  }
+});
+
+test("the offer comes back after a resume into another chat", async ($, on) => {
+  // Stands in for the host, which wipes `$.state` when another chat takes over.
+  let isDropped = false;
+  on("state.get", async (_, e, next) => {
+    const stored = await next(e);
+
+    return isDropped
+      ? { value: { value: undefined, version: stored.value?.version ?? 0 } }
+      : stored;
+  });
+  world(on);
+  await measure($, 260_000);
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "not-now" });
+  });
+
+  await $.session.end({ reason: "resume", sessionId: "s1", resume: {} as never });
+  isDropped = true;
+  await measure($, 300_000);
+  isDropped = false;
+
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.find({ type: "Button", key: "write" })).toBeDefined();
+  });
+});
+
+test("the offer goes when the chat shrinks below the threshold, and may return", async ($, on) => {
+  world(on);
+  await measure($, 252_000);
+  await measure($, 30_000);
+
+  for (const surface of SURFACES) {
+    await onBand($, surface, async (ui) => {
+      expect(await ui.keepsBeneath()).toBe(true);
+    });
+  }
+
+  await measure($, 260_000);
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.find({ type: "Button", key: "write" })).toBeDefined();
+  });
+});
+
+test("a shrinking chat does not end a run under way", async ($, on) => {
+  const engine = world(on);
+  await toChoose($, engine);
+  await measure($, 30_000);
+
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.find({ type: "Button", key: "fresh" })).toBeDefined();
+  });
+});
+
+const measureIn = ($: Engine, tokens: number, window: number) =>
+  $.session.measure({
+    context: { tokens, window, percent: Math.round((tokens / window) * 100) },
+    rateLimits: [],
+    changed: ["context"],
+  });
+
+test("a threshold the window cannot reach becomes 70% of the window", async ($, on) => {
+  world(on);
+  await measureIn($, 139_000, 200_000);
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.keepsBeneath()).toBe(true);
+  });
+
+  await measureIn($, 140_000, 200_000);
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.find({ type: "Button", key: "write" })).toBeDefined();
+  });
+});
+
+test(
+  "a threshold that fits the window is kept as set",
+  { options: { threshold: 180_000 } },
+  async ($, on) => {
+    world(on);
+    await measureIn($, 179_000, 200_000);
+    await onBand($, "terminal", async (ui) => {
+      expect(await ui.keepsBeneath()).toBe(true);
+    });
+  },
+);

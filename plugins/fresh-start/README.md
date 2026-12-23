@@ -5,12 +5,14 @@ Moves a long chat into a new one without losing the thread.
 - **Offer above the prompt.** Once the chat's context passes a token threshold (250,000 by
   default), a row above the prompt says how big the chat is (`◆ This chat is at 252k tokens.`)
   with **Write handoff** and **Not now**. Not now hides the offer for the rest of this
-  conversation.
+  conversation. The offer also goes when the chat shrinks again, for example after `/compact`.
 - **Handoff written in the chat.** Write handoff asks Claude, in the current chat, for a
   handoff in fixed sections: goal, done so far, current state, decisions and rules, key files
   and commands, problems solved and next steps. While Claude writes, the row shows the steps
   (writing, saving, choose) with a moving bar and the elapsed time, and **Cancel** to stop
   waiting for it (Claude's reply then stays in the chat but is not saved).
+- **Checked.** A reply without the handoff's title or at least two of its headings is not
+  saved: the row says so, and the chat stays as it is. `/fresh` asks again.
 - **Saved first.** As soon as the answer is in, it is saved as Markdown in your project, before
   anything else happens, so nothing is lost if the next step fails.
 - **Then you choose.** **Start fresh chat** clears the conversation and puts the handoff in the
@@ -37,7 +39,8 @@ claude plugin install fresh-start@qol
 - **Threshold:** the `Offer threshold (tokens)` row in Claude Code's config menu, or the
   `threshold` option under `pluginConfigs` for `fresh-start` in your settings. The minimum is
   20,000 tokens: a lower value (or one that is not a number) falls back to the default of
-  250,000.
+  250,000. When the model's context window is not larger than the threshold (such as the default
+  on a 200,000-token window), 70% of the window is used instead.
 
 ## Limits
 

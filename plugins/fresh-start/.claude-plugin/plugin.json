@@ -1,6 +1,6 @@
 {
   "name": "fresh-start",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Offers a handoff when a chat grows large, saves it in the project, then starts a fresh chat with it or copies it",
   "author": { "name": "MrRoco" },
   "license": "MIT",
