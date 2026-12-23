@@ -37,10 +37,11 @@ const KEY_BLOCK =
 const KEY_LINE =
   /^([ \t]{0,40}(?:\d{1,6}[:→|\t-])?[ \t+-]{0,8})(?=[^\n]{0,80}[a-z])(?=[^\n]{0,80}[A-Z])[A-Za-z0-9+/]{60,}={0,2}$/gm;
 
-// `scheme://user:password@host`: only the password goes, up to the last `@`
-// before the path. One with a slash in it too, unless it starts as a port.
-const URL_PASSWORD =
-  /(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/"'<>]{0,64}:)(?:[^\s/"'<>]{1,200}(?=@)|(?!\d{1,5}[/?#])[^\s"'<>]{1,200}?(?=@))/gi;
+// `scheme://user:`, after which a password may stand: see `maskUrlPasswords`.
+const URL_USER = /\b([a-z][a-z0-9+.-]{1,20}):\/\/[^\s:@/"'<>]*:/gi;
+const URL_END = /[\s"'<>]|$/g;
+// `http://localhost:8080/…`: a port, not a password.
+const WEB_PORT = /^\d{1,5}(?:[/?#]|$)/;
 // `mysql -pSecret`: the password is written against the flag.
 const MYSQL_PASSWORD =
   /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)[ \t][^\n|;&]{0,200}?(?<=[ \t])-p)("[^"\n]*"|'[^'\n]*'|[^\s"'|;&]+)/g;
@@ -108,7 +109,7 @@ const LABELLED_SECRET = new RegExp(
 );
 // `| Password | value |`
 const TABLE_SECRET = new RegExp(
-  `(\\|[ \\t*_\`]{0,8}(${NAME})[ \\t*_\`]{0,8}\\|[ \\t]{0,40})([^|\\s][^|\\n]{0,400}?)(?=[ \\t]{0,40}\\|)`,
+  `((?<=\\|[ \\t*_\`]{0,40})(${NAME})[ \\t*_\`]{0,8}\\|[ \\t]{0,40})([^|\\s][^|\\n]{0,400}?)(?=[ \\t]{0,40}\\|)`,
   "gi",
 );
 const CLOSING_MARKS = /[,;:.)\]}*_]+$/;
@@ -312,15 +313,14 @@ const maskIbans = (text: string): string => {
     .replace(IBAN_GROUPED, maskValid);
 };
 
-/** Whether a match is a part of a UUID, rather than standing near one. */
-const isInUuid = (match: string, offset: number, whole: string): boolean => {
+/** Whether a match starts inside a UUID, rather than near or before one. */
+const isInUuid = (offset: number, whole: string): boolean => {
   const from = Math.max(0, offset - UUID_LENGTH);
   const start = offset - from;
-  const end = start + match.length;
-  const around = whole.slice(from, offset + match.length + UUID_LENGTH);
+  const around = whole.slice(from, offset + UUID_LENGTH);
 
   return [...around.matchAll(UUID)].some(
-    ({ index }) => index < end && index + UUID_LENGTH > start,
+    ({ index }) => index <= start && start < index + UUID_LENGTH,
   );
 };
 
@@ -333,7 +333,7 @@ const maskPhones = (text: string): string => {
 
     return digitsOf(match).length < MIN_PHONE_DIGITS ||
       isDate ||
-      isInUuid(match, offset, whole)
+      isInUuid(offset, whole)
       ? match
       : BAR;
   };
@@ -466,34 +466,108 @@ const maskLabelled = (
 
 const keepHead = (_match: string, head: string): string => `${head}${BAR}`;
 
-/** The secrets that stand after a name, one syntax at a time. */
-const maskNamedSecrets = (text: string): string =>
-  text
-    .replace(KEY_BLOCK, BAR)
-    .replace(KEY_LINE, keepHead)
-    // Before the quoted names: `'password' => env('DB_PASSWORD', 'x')`.
-    .replace(CALL_SECRET, maskQuotedName)
-    .replace(QUOTED_NAME_SECRET, maskQuotedName)
-    .replace(ESCAPED_JSON_SECRET, (match, head: string, name: string, value: string) =>
-      isSecretValue(name, value) ? `${head}${BAR}` : match,
-    )
-    .replace(INLINE_SECRET, (match, head, name, double, single) =>
-      maskValueOf(match, head, name, double, single, undefined),
-    )
-    .replace(YAML_SECRET, maskValueOf);
+type MaskMatch = (match: string, ...groups: string[]) => string;
 
-const maskSecrets = (text: string): string =>
-  maskNamedSecrets(text)
-    .replace(LABELLED_SECRET, maskLabelled)
-    .replace(TABLE_SECRET, maskBare)
-    .replace(ASSIGNED_SECRET, maskValueOf)
-    .replace(FLAG_SECRET, maskValueOf)
-    .replace(XML_SECRET, (match, head: string, name: string, value: string) =>
-      isSecretValue(name, value) ? `${head}${BAR}` : match,
-    )
-    .replace(MYSQL_PASSWORD, keepHead)
-    .replace(CURL_USER, keepHead)
-    .replace(URL_PASSWORD, keepHead)
+/**
+ * Like `replace`, for a pattern whose first group is all before the value.
+ * When `mask` leaves a match as it is, the search goes on right after that
+ * head instead of after the value: `key: "password: x"` holds another one.
+ */
+const replaceNamed = (
+  text: string,
+  pattern: RegExp,
+  mask: MaskMatch,
+): string => {
+  let result = "";
+  let from = 0;
+  pattern.lastIndex = 0;
+
+  for (
+    let found = pattern.exec(text);
+    found !== null;
+    found = pattern.exec(text)
+  ) {
+    const [match, ...groups] = found;
+    const masked = mask(match, ...groups);
+
+    if (masked === match) {
+      pattern.lastIndex = found.index + Math.max(1, groups[0]?.length ?? 0);
+    } else {
+      result += text.slice(from, found.index) + masked;
+      from = found.index + match.length;
+    }
+  }
+
+  return result + text.slice(from);
+};
+
+const maskPlainValue: MaskMatch = (match, head = "", name = "", value = "") =>
+  isSecretValue(name, value) ? `${head}${BAR}` : match;
+
+// In this order: `'password' => env('DB_PASSWORD', 'x')` needs the call first.
+const NAMED_SECRETS: readonly (readonly [RegExp, MaskMatch])[] = [
+  [CALL_SECRET, maskQuotedName as MaskMatch],
+  [QUOTED_NAME_SECRET, maskQuotedName as MaskMatch],
+  [ESCAPED_JSON_SECRET, maskPlainValue],
+  [INLINE_SECRET, maskValueOf as MaskMatch],
+  [YAML_SECRET, maskValueOf as MaskMatch],
+  [LABELLED_SECRET, maskLabelled as MaskMatch],
+  [TABLE_SECRET, maskBare],
+  [ASSIGNED_SECRET, maskValueOf as MaskMatch],
+  [FLAG_SECRET, maskValueOf as MaskMatch],
+  [XML_SECRET, maskPlainValue],
+];
+
+/**
+ * Masks the password in `scheme://user:password@host`, up to the last `@` of
+ * the URL: one inside the password may stand there unescaped, as may a slash.
+ * That can hide a part of the host or path too, never show a part of the
+ * password. Read by hand, as one pattern for this gets slow on long text.
+ */
+const maskUrlPasswords = (text: string): string => {
+  let result = "";
+  let from = 0;
+  let end = -1;
+  let lastAt = -1;
+  URL_USER.lastIndex = 0;
+
+  for (
+    let found = URL_USER.exec(text);
+    found !== null;
+    found = URL_USER.exec(text)
+  ) {
+    const start = found.index + found[0].length;
+
+    // Looked up once per stretch without white space or quotes.
+    if (start > end) {
+      URL_END.lastIndex = start;
+      end = URL_END.exec(text)?.index ?? text.length;
+      lastAt = text.lastIndexOf("@", end - 1);
+    }
+
+    const isPort =
+      /^(?:https?|wss?)$/i.test(found[1] ?? "") &&
+      WEB_PORT.test(text.slice(start, Math.min(end, start + 6)));
+
+    if (lastAt > start && !isPort) {
+      result += text.slice(from, start) + BAR;
+      from = lastAt;
+      URL_USER.lastIndex = lastAt;
+    }
+  }
+
+  return result + text.slice(from);
+};
+
+const maskSecrets = (text: string): string => {
+  const named = NAMED_SECRETS.reduce(
+    (masked, [pattern, mask]) => replaceNamed(masked, pattern, mask),
+    text.replace(KEY_BLOCK, BAR).replace(KEY_LINE, keepHead),
+  );
+
+  return maskUrlPasswords(
+    named.replace(MYSQL_PASSWORD, keepHead).replace(CURL_USER, keepHead),
+  )
     .replace(SLACK_WEBHOOK, keepHead)
     .replace(SECRET_PREFIX, BAR)
     .replace(NPM_TOKEN, BAR)
@@ -503,6 +577,7 @@ const maskSecrets = (text: string): string =>
     .replace(BEARER, keepHead)
     .replace(AUTH_HEADER, keepHead)
     .replace(JWT, BAR);
+};
 
 const escapeRegExp = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

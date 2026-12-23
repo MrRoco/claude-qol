@@ -532,6 +532,12 @@ test("long odd inputs are masked quickly", () => {
     'password: "a" '.repeat(14_000),
     'token: "'.repeat(25_000),
     "mysql://a:".repeat(20_000),
+    "mysql://a:b@".repeat(18_000),
+    "mysql://".repeat(25_000),
+    "x:".repeat(100_000),
+    'key="'.repeat(40_000),
+    "<key>".repeat(40_000),
+    "token: key: ".repeat(18_000),
     "00-".repeat(60_000),
   ]) {
     const started = Date.now();
@@ -610,6 +616,43 @@ describe("security review", () => {
       ["https://u:a@b@c@host.nl/x", `https://u:${BAR}@host.nl/x`],
       ["postgres://app:p/ss@db/x", `postgres://app:${BAR}@db/x`],
       ["http://localhost:8080/@scope/pkg", "http://localhost:8080/@scope/pkg"],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
+});
+
+describe("second security review", () => {
+  test("a secret nested in the value of a harmless name is masked", () => {
+    for (const [text, expected] of [
+      ['x key: "the password: hunter2" ok', `x key: "the password: ${BAR}" ok`],
+      ["x token: password: hunter2", `x token: password: ${BAR}`],
+      ["KEY='password=hunter2 now'", `KEY='password=${BAR} now'`],
+      ['token_type="a password=hunter2 b"', `token_type="a password=${BAR} b"`],
+      ["| Token | Password | hunter2 |", `| Token | Password | ${BAR} |`],
+      ["<key><password>hunter2</password></key>", `<key><password>${BAR}</password></key>`],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
+
+  test("a phone number that runs into a UUID is masked", () => {
+    const masked = plain("+31612345678 3012abcd-0000-1000-8000-00805f9b34fb");
+    expect(masked).toContain(BAR);
+    expect(masked).not.toContain("612345678");
+  });
+
+  test("a URL password of any length or form is masked to the last @", () => {
+    const long = "a1".repeat(3_000);
+
+    for (const [text, expected] of [
+      [`mysql://app:${long}@host/db`, `mysql://app:${BAR}@host/db`],
+      ["mysql://app:p@ss/word@host/db", `mysql://app:${BAR}@host/db`],
+      ["mysql://app:p/a@ss@host/db", `mysql://app:${BAR}@host/db`],
+      ["mysql://app:1234/x@host/db", `mysql://app:${BAR}@host/db`],
+      ["http://a.nl/x,mysql://u:pw1@h/db", `http://a.nl/x,mysql://u:${BAR}@h/db`],
+      ["https://host.nl:443/x?mail=y@z", "https://host.nl:443/x?mail=y@z"],
+      ["http://localhost:8080 and x@y", "http://localhost:8080 and x@y"],
     ] as const) {
       expect(plain(text)).toBe(expected);
     }
