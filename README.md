@@ -8,8 +8,8 @@ Each mod is a small plugin that adds a helper or changes what you see while you 
 | Mod              | What it does                                                           | Status  |
 | ---------------- | ---------------------------------------------------------------------- | ------- |
 | `task-bar`       | Progress of Claude's to-do list and subagents                          | 0.1.0   |
-| `fresh-start`    | Hand a long chat over to a fresh one                                   | 0.1.0   |
-| `cache-timer`    | Time left before the prompt cache goes cold                            | 0.1.0   |
+| `fresh-start`    | Hand a long chat over to a fresh one                                   | 0.1.1   |
+| `cache-timer`    | Time left before the prompt cache goes cold                            | 0.1.1   |
 | `prompt-shaper`  | Turn a loose prompt into a clear brief                                 | 0.1.0   |
 | `lesson-saver`   | Save a correction as a lasting rule                                    | 0.1.0   |
 | `chat-ledger`    | What this chat used: tools, files, skills                              | 0.1.0   |
@@ -18,8 +18,8 @@ Each mod is a small plugin that adds a helper or changes what you see while you 
 | `mod-switch`     | Turn mods on and off from one panel                                    | 0.1.0   |
 | `ddev-guard`     | Run PHP, Composer and vendor/bin tools inside DDEV                     | 0.1.0   |
 | `repo-fence`     | Ask before Claude changes files outside the repository                 | 0.1.0   |
-| `project-badge`  | Project type by the prompt, matching rules for Claude                  | 0.1.0   |
-| `commit-clean`   | Commits without AI attribution, with conventional subjects             | 0.1.0   |
+| `project-badge`  | Project type by the prompt, matching rules for Claude                  | 0.1.2   |
+| `commit-clean`   | Commits without AI attribution, with conventional subjects             | 0.1.2   |
 
 ## Requirements
 

@@ -97,6 +97,9 @@ Expected:
 - [ ] After 3+ minutes idle, **Keep warm** restarts the countdown and shows
       `· kept warm ≈$0.0x`.
 - [ ] When the countdown ends, the row says the cache is cold.
+- [ ] While the row is warm, `/model` to another model: the row turns cold. Switch back: it is
+      warm again.
+- [ ] `/compact`: the row goes, and comes back after the next answer.
 
 ## 6. fresh-start
 
@@ -111,6 +114,8 @@ Expected:
 - [ ] **Copy** reaches the clipboard.
 - [ ] **Start fresh chat** clears the chat and leaves the handoff in the prompt box.
 - [ ] Check how the half-width row looks when cache-timer is not showing.
+- [ ] Press **Not now**, then `/resume` another chat above the threshold: the offer shows there.
+- [ ] While the offer shows, `/compact` to below the threshold: the offer goes.
 
 ## 7. mod-switch
 
@@ -175,6 +180,7 @@ Expected:
 - [ ] "Updated the notes" is refused with the format hint; Claude retries with a subject like
       `docs: update notes` and that commit lands.
 - [ ] The human co-author "Claude Dupont" stays in the third commit.
+- [ ] Ask for a commit with the trailer as `(cd . && git commit …)`: it lands without the trailer.
 
 ## 10. repo-fence
 
@@ -217,6 +223,7 @@ Expected:
 - [ ] DDEV + Laravel: `DDEV · Laravel 11 · PHP 8.3`.
 - [ ] n8n folder: `n8n · 1 workflow`.
 - [ ] `~/qol-test`: no badge.
+- [ ] `/clear` in a project with a badge: the badge stays.
 - [ ] Ask as first prompt "What kind of project is this and how should you run PHP here?"
       without letting Claude read files: it names the type and `ddev exec`.
 - [ ] The first prompt is not noticeably slower than usual.
