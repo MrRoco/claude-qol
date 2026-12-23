@@ -1,6 +1,6 @@
 {
   "name": "project-badge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Shows the project type (DDEV, Laravel, MODX, n8n) by the prompt and gives Claude the matching rules",
   "author": { "name": "MrRoco" },
   "license": "MIT",

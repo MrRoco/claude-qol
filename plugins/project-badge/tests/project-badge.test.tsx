@@ -752,3 +752,29 @@ test("when the prompt hook throws, the prompt goes on unchanged", async ($, on) 
   await submit($, "again");
   expect(engine.entered[1]).toEqual({ text: "again", context: [MODX_CONTEXT] });
 });
+
+test("the badge stays after /clear, when the host drops the stored one", async ($, on) => {
+  // Stands in for the host, which wipes `$.state` at /clear without a new
+  // session.start: reads answer no value.
+  let isDropped = false;
+  on("state.get", async (_, e, next) => {
+    const stored = await next(e);
+
+    return isDropped
+      ? { value: { value: undefined, version: stored.value?.version ?? 0 } }
+      : stored;
+  });
+  const engine = world(on, MODX_ROOT);
+  await start($);
+  const before = await tailOf($, engine);
+  expect(before).toBeDefined();
+
+  await $.session.end({
+    reason: "clear",
+    sessionId: "s1",
+    resume: {} as never,
+  });
+  isDropped = true;
+
+  expect(await tailOf($, engine)).toBe(before);
+});

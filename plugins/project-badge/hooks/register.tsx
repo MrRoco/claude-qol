@@ -52,6 +52,9 @@ type Root = { path: string; realPath: string | null };
 // went out in this session.
 let contextText: string | null = null;
 let isContextSent = false;
+// The badge once more: `/clear` wipes `$.state` and fires no `session.start`,
+// so nothing would write the stored one again.
+let lastBadge: Badge = null;
 // Counts detections; only the latest one may write its result.
 let detectionId = 0;
 // The detection under way, so the first prompt waits for its answer.
@@ -481,12 +484,13 @@ const refresh = async ($: Engine): Promise<void> => {
 
   contextText = contextOf(detection);
   const badge = badgeOf(detection);
+  lastBadge = badge;
 
   try {
     await update($, badgeAtom, () => badge);
     $.ui.invalidate("ui.render");
   } catch {
-    // The badge stays as it was; the context block is set above regardless.
+    // Not stored: the badge and the context block above still stand.
   }
 };
 
@@ -582,7 +586,8 @@ export const register: Register = (on) => {
   }).catch(($, e, next) => next(e));
 
   on("ui.render", { component: "PromptHint" }, async ($, e, next) => {
-    const badge = await read($, badgeAtom);
+    // The stored one is read for the redraw it gives, the other after /clear.
+    const badge = (await read($, badgeAtom)) ?? lastBadge;
 
     if (badge === null) {
       return next(e);
