@@ -12,20 +12,6 @@ or `~/.claude/plugins/cache/benai-mods/`. Build only from the phase contract, th
 (<https://code.claude.com/docs/en/plugins/mods/overview.md>) and the generated type files in a
 mod's `.claude-plugin/types/`. The full rule is non-negotiable 1 in `.plan/scope.md`.
 
-## Layout
-
-```text
-.claude-plugin/marketplace.json   the qol marketplace, one entry per mod
-plugins/<name>/
-  .claude-plugin/plugin.json      name, version, description, author MrRoco, license MIT
-  hooks/hooks.json                { "modules": ["./register.tsx"] }
-  hooks/register.tsx              the hooks module
-  types/index.d.ts                $.state contract, when the mod keeps state ("types" in plugin.json)
-  tests/<name>.test.ts(x)         run with claude plugin test
-  README.md
-scripts/check.sh                  validate and test everything
-```
-
 ## Commands
 
 ```bash
@@ -51,23 +37,6 @@ scripts/check.sh                       # validate the marketplace and every mod,
   calls can't race.
 - A shell command counts as read-only only for a known set of its options. Write such lists
   as option allowlists, never as a list of known write options.
-
-## Phase contracts
-
-- `.plan/phase0-contract.md` — marketplace skeleton
-- `.plan/phase1-contract.md` — task-bar
-- `.plan/phase2-contract.md` — fresh-start
-- `.plan/phase3-contract.md` — cache-timer
-- `.plan/phase6-contract.md` — chat-ledger
-- `.plan/phase5-contract.md` — lesson-saver
-- `.plan/phase4-contract.md` — prompt-shaper
-- `.plan/phase8-contract.md` — replay-theater
-- `.plan/phase7-contract.md` — privacy-mask
-- `.plan/phase9-contract.md` — mod-switch
-- `.plan/phase10-contract.md` — ddev-guard
-- `.plan/phase12-contract.md` — repo-fence
-- `.plan/phase13-contract.md` — project-badge
-- `.plan/phase11-contract.md` — commit-clean
 
 ## Rules from corrections
 
