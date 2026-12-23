@@ -25,7 +25,8 @@ claude plugin install commit-clean@qol
 ## Use
 
 Nothing to do: it works on every `git commit` Claude runs through Bash, also in a chain such as
-`git add . && git commit -m "…"` (only the commit is changed).
+`git add . && git commit -m "…"`, over several lines with `\`, or in a subshell such as
+`(cd web && git commit -m "…")` (only the commit is changed).
 
 A subject passes when it:
 
@@ -36,8 +37,9 @@ A subject passes when it:
 - is in the imperative mood: the summary does not start with `added`, `adds`, `fixed`, `fixes`,
   `updated`, `updates`, `removed`, `removes`, `changed` or `changes`.
 
-Git's own subjects pass as well: `Merge branch …`, `Merge pull request …`,
-`Merge remote-tracking branch …` and `Revert "…"`.
+Git's own subjects pass as well: `Merge branch …`, `Merge tag …`, `Merge commit …`,
+`Merge pull request …`, `Merge remote-tracking branch …`, `Revert "…"`, `Reapply "…"`, and
+`fixup! …`, `squash! …` and `amend! …`.
 
 The message is read from `-m "…"`, `-m '…'`, `--message=…` (several `-m` are paragraphs), from
 `-m "$(cat <<'EOF' … EOF)"`, from `-F - <<'EOF' … EOF` and from
@@ -68,5 +70,6 @@ to disk, logged, stored or shown. It makes no network calls and runs no commands
   parser does not know passes unchanged. So does any command the parser fails on: a bug in the
   mod never blocks a commit.
 - These forms pass unchecked: an attached `-m"$(…)"` without a space, a commit with a variable
-  in front (`VAR=x git commit …`), and `sudo git commit …`.
+  in front (`VAR=x git commit …`), `sudo git commit …`, and a commit inside `{ …; }`, `if`,
+  `for` or `case`.
 - Pull request bodies are not checked.
