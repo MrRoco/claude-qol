@@ -535,6 +535,11 @@ test("long odd inputs are masked quickly", () => {
     "mysql://a:b@".repeat(18_000),
     "mysql://".repeat(25_000),
     "x:".repeat(100_000),
+    "curl ".repeat(40_000),
+    "curl -u a:".repeat(20_000),
+    `curl ${"'".repeat(200_001)}`,
+    `mysql ${'\\"'.repeat(100_000)}`,
+    "mysql -p\n".repeat(22_000),
     'key="'.repeat(40_000),
     "<key>".repeat(40_000),
     "token: key: ".repeat(18_000),
@@ -749,5 +754,46 @@ test("a secret stays masked whatever stands around it on the line", () => {
 
     // Said with the text, as the bar alone would not tell what went wrong.
     expect(masked.includes(secret) ? text : "").toBe("");
+  }
+});
+
+test("curl and mysql passwords are found anywhere in the command", () => {
+  const long = "a1".repeat(300);
+
+  for (const text of [
+    'curl -H "Accept: a;b" -u app:hunter2 https://x.nl',
+    `curl -H "Authorization: Bearer ${long}" -u app:hunter2 https://x.nl`,
+    "curl -d 'a=1&b=2|3' --user=app:hunter2 https://x.nl",
+    "curl https://x.nl \\\n  -H 'A: b' \\\n  -u app:hunter2",
+    "curl -d '{\n\"a\": 1\n}' -u app:hunter2",
+    'curl -u "app:my hunter2" https://x.nl',
+    "curl -sSu app:hunter2 https://x.nl",
+    'curl --user="app:my hunter2" https://x.nl',
+    "curl -u 'app:my hunter2' https://x.nl",
+    "curl -u \\\n  app:hunter2 https://x.nl",
+    `curl -u app:a"b hunter2" https://x.nl`,
+    "mysql --password='x;y' -phunter2 shop",
+    `mysql --init-command="${long}" -phunter2 shop`,
+    "mysqldump -u app -p'my hunter2' shop",
+    'mysql -phun"ter2 hunter2" shop',
+    "mysql -p'never closed hunter2",
+  ]) {
+    expect(plain(text)).not.toContain("hunter2");
+  }
+
+  expect(plain("curl -u app:hunter2 https://x.nl")).toBe(
+    `curl -u app:${BAR} https://x.nl`,
+  );
+  expect(plain("mysql -u app -phunter2 shop")).toBe(
+    `mysql -u app -p${BAR} shop`,
+  );
+
+  for (const text of [
+    "mysql -u app -p shop",
+    "mysql shop; mkdir -p src/hooks",
+    "curl https://x.nl | sort -u",
+    "mysql docs\nls -la",
+  ]) {
+    expect(plain(text)).toBe(text);
   }
 });

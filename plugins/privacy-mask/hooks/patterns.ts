@@ -43,11 +43,32 @@ const URL_END = /[\s"'<>]|$/g;
 // `http://localhost:8080/…`: a port, not a password. Before `?` or `#` it may
 // be either, so it is masked.
 const WEB_PORT = /^\d{1,5}(?:\/|$)/;
-// `mysql -pSecret`: the password is written against the flag.
-const MYSQL_PASSWORD =
-  /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)[ \t][^\n|;&]{0,200}?(?<=[ \t])-p)("[^"\n]*"|'[^'\n]*'|[^\s"'|;&]+)/g;
-const CURL_USER =
-  /(\bcurl[ \t][^\n|;&]{0,200}?(?<=[ \t])(?:-u|--user)[ =]?["']?[^\s:"']{1,64}:)[^\s"']+/g;
+// A command, and the flag it takes a password in: the first group of the flag
+// is all before the password.
+const COMMAND_PASSWORDS: readonly (readonly [RegExp, RegExp])[] = [
+  // `mysql -pSecret`: written against the flag.
+  [
+    /\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?=[ \t])/g,
+    /((?<=\s)-p)(?:"[^"]*"|'[^']*'|["'][^\n]*|\\.|[^\s"'\\])+/g,
+  ],
+  // `curl -u user:secret`, also `-sSu` and `--user=`; then in quotes.
+  [
+    /\bcurl(?=[ \t])/g,
+    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}[^\s:"'\\]*:)(?:"[^"]*"|'[^']*'|[^\s"'])+/g,
+  ],
+  [
+    /\bcurl(?=[ \t])/g,
+    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}"[^":]*:)[^"]+/g,
+  ],
+  [
+    /\bcurl(?=[ \t])/g,
+    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}'[^':]*:)[^']+/g,
+  ],
+];
+// The rest of a command: to the end of the line, past any line break in quotes
+// or after a backslash. Not cut at `;`, `|` or `&`: those may be quoted.
+const COMMAND_REST =
+  /(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\n\\])*/y;
 
 // Finds a name that may mark a secret; `isSecretName` then decides on it.
 const SECRET_WORD =
@@ -618,8 +639,6 @@ const FORMS: readonly RegExp[] = [
 // The same, where the first group stands before the secret and stays.
 const FORMS_WITH_HEAD: readonly RegExp[] = [
   KEY_LINE,
-  MYSQL_PASSWORD,
-  CURL_USER,
   SLACK_WEBHOOK,
   BEARER,
   AUTH_HEADER,
@@ -632,6 +651,34 @@ const formRegions = (text: string, pattern: RegExp, hasHead: boolean): Region[] 
     shown: BAR,
   }));
 
+/** The passwords in the flags of a command, wherever they stand in it. */
+const commandRegions = (
+  text: string,
+  command: RegExp,
+  flag: RegExp,
+): Region[] => {
+  const regions: Region[] = [];
+  command.lastIndex = 0;
+
+  for (
+    let found = command.exec(text);
+    found !== null;
+    found = command.exec(text)
+  ) {
+    const from = found.index + found[0].length;
+    COMMAND_REST.lastIndex = from;
+    const rest = COMMAND_REST.exec(text)?.[0] ?? "";
+
+    for (const { start, end } of formRegions(rest, flag, true)) {
+      regions.push({ start: from + start, end: from + end, shown: BAR });
+    }
+
+    command.lastIndex = from + rest.length;
+  }
+
+  return regions;
+};
+
 /**
  * Masks all secrets. Every rule reads the text as it is, never the result of
  * another: a bar over `Bearer` must not hide what makes the next word a token.
@@ -641,6 +688,9 @@ const maskSecrets = (text: string): string => {
     ...FORMS.flatMap((pattern) => formRegions(text, pattern, false)),
     ...FORMS_WITH_HEAD.flatMap((pattern) => formRegions(text, pattern, true)),
     ...urlRegions(text),
+    ...COMMAND_PASSWORDS.flatMap(([command, flag]) =>
+      commandRegions(text, command, flag),
+    ),
   ];
 
   for (const [pattern, mask] of NAMED_SECRETS) {
