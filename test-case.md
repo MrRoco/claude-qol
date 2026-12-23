@@ -69,13 +69,23 @@ Expected:
 - [ ] A brief with `## Task`, `## Context`, `## Constraints`, `## Done when` lands in the prompt
       box, in the language of the prompt. It is not sent.
 - [ ] Again, but **Skip all** at the first question: tidied text without sections lands in the
-      box, with nothing added.
+      box, with nothing added. Now and then the model answers instead: then your own text is back
+      in the box with `>>` in front, never the answer.
 - [ ] While a question is open, `>> what is 2+2` is sent to Claude at once, without the `>>`.
 - [ ] **Cancel** sends the original to Claude as is.
+- [ ] After a brief lands, the row offers **Put original back**: the brief in the box is swapped
+      for your own text with `>>` in front. Sending any prompt makes the row go away.
+- [ ] Paste a stack trace or log of 10 lines or more: it is sent at once, not held.
+- [ ] Paste a loose text of about 7,000 characters, without a list: the brief still holds what is
+      said last.
+- [ ] Type and paste a clear prompt of 400 characters or more, in whole sentences with one goal:
+      no questions and no brief, Claude gets it as entered and the prompt box is empty.
+- [ ] Paste a prompt with headings, labels or a list: it is sent at once, without a row.
 
 ## 4. privacy-mask
 
-In `/config`, add `Jansen Bakkerij` under privacy-mask's names. Run `/mask`, then paste:
+In `/config`, add `Jansen Bakkerij` under privacy-mask's names and turn on **Reduce motion**. Run
+`/mask`, then paste:
 
 ```text
 Summarize this fake record: Jan Jansen of Jansen Bakkerij, jan@example.nl, 06-12345678, (020) 123 4567, IBAN NL91ABNA0417164300, invoice € 1.234,56, address 1234AB 12, API_KEY=sk-test1234567890abcdef, Authorization: Bearer abcdefghijklmnop
@@ -85,8 +95,15 @@ Expected:
 
 - [ ] Bars in your message and in Claude's answer; a `masked` label in the footer.
 - [ ] Asking "what was the email address?" gets the right answer, shown as a bar.
+- [ ] The reply to `/mask` advises to turn on Reduce motion before you record.
 - [ ] `/mask` again: new rows show unmasked.
-- [ ] No lag while answers stream.
+- [ ] While on, answers appear block by block instead of streaming, and no real value flashes by
+      while Claude writes. Ask for a long answer that repeats the record to see it.
+- [ ] Put `jan@example.nl 06-12345678` in a scratch file and ask Claude to run
+      `cat <file> >&2; exit 3`: the red error text shows bars. Do this with `"tui": "fullscreen"`
+      and with `"tui": "default"` in your settings: they draw a failed call in different ways.
+- [ ] `/mask on` twice: masking stays on. `/mask off` switches it off.
+- [ ] `Passed: 12 tests` and `"key": "SUP-123"` stay readable while on.
 - [ ] Note what still shows unmasked (prompt box while typing, older scrollback).
 
 ## 5. cache-timer
@@ -97,6 +114,9 @@ Expected:
 - [ ] After 3+ minutes idle, **Keep warm** restarts the countdown and shows
       `· kept warm ≈$0.0x`.
 - [ ] When the countdown ends, the row says the cache is cold.
+- [ ] While the row is warm, `/model` to another model: the row turns cold. Switch back: it is
+      warm again.
+- [ ] `/compact`: the row goes, and comes back after the next answer.
 
 ## 6. fresh-start
 
@@ -111,6 +131,8 @@ Expected:
 - [ ] **Copy** reaches the clipboard.
 - [ ] **Start fresh chat** clears the chat and leaves the handoff in the prompt box.
 - [ ] Check how the half-width row looks when cache-timer is not showing.
+- [ ] Press **Not now**, then `/resume` another chat above the threshold: the offer shows there.
+- [ ] While the offer shows, `/compact` to below the threshold: the offer goes.
 
 ## 7. mod-switch
 
@@ -175,6 +197,7 @@ Expected:
 - [ ] "Updated the notes" is refused with the format hint; Claude retries with a subject like
       `docs: update notes` and that commit lands.
 - [ ] The human co-author "Claude Dupont" stays in the third commit.
+- [ ] Ask for a commit with the trailer as `(cd . && git commit …)`: it lands without the trailer.
 
 ## 10. repo-fence
 
@@ -217,6 +240,7 @@ Expected:
 - [ ] DDEV + Laravel: `DDEV · Laravel 11 · PHP 8.3`.
 - [ ] n8n folder: `n8n · 1 workflow`.
 - [ ] `~/qol-test`: no badge.
+- [ ] `/clear` in a project with a badge: the badge stays.
 - [ ] Ask as first prompt "What kind of project is this and how should you run PHP here?"
       without letting Claude read files: it names the type and `ddev exec`.
 - [ ] The first prompt is not noticeably slower than usual.

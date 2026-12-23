@@ -2,6 +2,7 @@ import { atom, read, update } from "claude-code";
 import type {
   CommandInfo,
   EngineInterface,
+  ModelUsage,
   Register,
   Timer,
   TurnUsage,
@@ -20,7 +21,10 @@ const WARNING_MS = 60_000;
 // it (spike), so Keep warm waits this long after the main turn ends.
 const SETTLE_MS = 10_000;
 
+// fresh-start's own limits, repeated so Start fresh shows when its offer would.
 const DEFAULT_THRESHOLD = 250_000;
+const MIN_THRESHOLD = 20_000;
+const WINDOW_SHARE = 0.7;
 // fresh-start's userConfig field, as `$.config.list()` keys it.
 const THRESHOLD_KEY = "fresh-start.threshold";
 const FRESH_PLUGIN = "fresh-start";
@@ -40,6 +44,8 @@ const PING_PROMPT = "cache-timer keep-warm ping. Reply with only: ok";
 
 const TEXT_NOTHING = "Nothing to keep warm yet.";
 const TEXT_NO_REPLY = "Keep warm got no reply.";
+const TEXT_WAS_COLD =
+  "The cache was already cold: Keep warm re-read the chat at full price";
 const TEXT_FRESH_FAILED = "Could not start fresh-start.";
 
 const lastRequestAtAtom = atom(
@@ -51,6 +57,11 @@ const tokensAtom = atom(
   { plugin: "cache-timer", key: "tokens" } as const,
   null,
 );
+const windowAtom = atom(
+  { plugin: "cache-timer", key: "window" } as const,
+  null,
+);
+const modelAtom = atom({ plugin: "cache-timer", key: "model" } as const, null);
 const warmingAtom = atom(
   { plugin: "cache-timer", key: "warming" } as const,
   false,
@@ -72,8 +83,8 @@ let isColdDrawn = false;
 let lastTurnCompleteAt: number | null = null;
 // A Keep warm request of this module instance is in flight.
 let isPingInFlight = false;
-// Bumped at every session end (`/clear` among them): a ping that answers
-// after it belongs to the old conversation and writes nothing.
+// Bumped at every session end (`/clear` among them) and compaction: a ping
+// that answers after it read the old conversation and writes nothing.
 let conversationEpoch = 0;
 
 const stopTicker = (): void => {
@@ -146,6 +157,23 @@ const formatTokens = (tokens: number): string =>
 const formatCost = (usd: number): string =>
   usd < 0.01 ? "≈<$0.01" : `≈$${usd.toFixed(2)}`;
 
+/**
+ * Whether a ping was served from the cache. Near zero read means the fork paid
+ * for the whole prefix: the entry had lapsed, or the model changed.
+ */
+const isCacheHit = (usage: ModelUsage): boolean =>
+  usage.cache_read_input_tokens >
+  usage.cache_creation_input_tokens + usage.input_tokens;
+
+/** The main model as `/model` shows it, or null when unreadable. */
+const readModel = async ($: Engine): Promise<string | null> => {
+  try {
+    return await $.session.model();
+  } catch {
+    return null;
+  }
+};
+
 const readCost = async ($: Engine): Promise<number | null> => {
   try {
     const usd = (await $.session.usage()).cost?.usd;
@@ -156,15 +184,29 @@ const readCost = async ($: Engine): Promise<number | null> => {
   }
 };
 
-/** fresh-start's threshold from `/config`, or the default when unreadable. */
+/**
+ * fresh-start's threshold from `/config`, by its own rules: the default when
+ * unreadable or too low, a share of the window when it would never fit.
+ */
 const readThreshold = async ($: Engine): Promise<number> => {
+  const threshold = await readThresholdSetting($);
+  const window = await read($, windowAtom);
+
+  return window === null || threshold < window
+    ? threshold
+    : Math.floor(window * WINDOW_SHARE);
+};
+
+const readThresholdSetting = async ($: Engine): Promise<number> => {
   try {
     const row = (await $.config.list()).find(
       (entry) => entry.key === THRESHOLD_KEY,
     );
     const value = row?.value;
 
-    return typeof value === "number" && Number.isFinite(value) && value > 0
+    return typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= MIN_THRESHOLD
       ? value
       : DEFAULT_THRESHOLD;
   } catch {
@@ -258,7 +300,32 @@ const pressKeepWarm = async ($: Engine): Promise<void> => {
       return;
     }
 
-    if (reply.isAnswered) {
+    if (reply.isAnswered && !isCacheHit(reply.usage)) {
+      // The countdown was wrong. What the ping wrote has a lifetime it does
+      // not name, so the shorter one counts; nothing written, nothing warm.
+      const isWritten = reply.usage.cache_creation_input_tokens > 0;
+      await update($, ttlAtom, (ttl) => (isCurrent() ? "5m" : ttl));
+      await update($, lastRequestAtAtom, (last) =>
+        isCurrent() ? (isWritten ? sentAt : null) : last,
+      );
+      await update($, lastPingAtom, (last) =>
+        isCurrent()
+          ? { at: sentAt, costUsd, ok: false, reason: "cache-miss" }
+          : last,
+      );
+
+      if (isCurrent()) {
+        if (isWritten) {
+          startTicker($);
+        } else {
+          stopTicker();
+        }
+
+        $.ui.toast(
+          `${TEXT_WAS_COLD}${costUsd === null ? "" : ` (${formatCost(costUsd)})`}.`,
+        );
+      }
+    } else if (reply.isAnswered) {
       // The ping read the whole prefix, which restarts its lifetime.
       await update($, lastRequestAtAtom, (last) =>
         isCurrent() ? sentAt : last,
@@ -352,10 +419,35 @@ export const register: Register = (on) => {
     if (typeof tokens === "number" && Number.isFinite(tokens)) {
       await safely(async () => {
         await update($, tokensAtom, () => tokens);
+        await update($, windowAtom, () => e.context.window);
       });
     }
 
     return next(e);
+  });
+
+  // A compaction replaces the conversation the cache was built from. The next
+  // main request starts the countdown again.
+  on("session.compact", async ($, e, next) => {
+    const result = await next(e);
+
+    // A subagent's own transcript, one only prepared, or one that was refused.
+    if (
+      e.agentId !== undefined ||
+      e.trigger === "precompute" ||
+      result.messages === undefined
+    ) {
+      return result;
+    }
+
+    conversationEpoch += 1;
+    stopTicker();
+    await safely(async () => {
+      await update($, lastRequestAtAtom, () => null);
+      await update($, lastPingAtom, () => null);
+    });
+
+    return result;
   });
 
   // One model request of a turn. Only the main chat's: subagents cache their
@@ -374,6 +466,7 @@ export const register: Register = (on) => {
       at = null;
     }
 
+    const model = await readModel($);
     const result = yield* next(e);
 
     await safely(async () => {
@@ -390,6 +483,7 @@ export const register: Register = (on) => {
       const requestAt = at;
       const ttl = ttlOf(usage);
       await update($, lastRequestAtAtom, () => requestAt);
+      await update($, modelAtom, () => model);
 
       if (ttl !== null) {
         await update($, ttlAtom, () => ttl);
@@ -402,8 +496,12 @@ export const register: Register = (on) => {
   on("turn.complete", async ($, e, next) => {
     if (e.agentId === undefined) {
       await safely(async () => {
-        startTicker($);
         lastTurnCompleteAt = await $.clock.now();
+
+        // No known time (a compaction, no caching): no row to redraw.
+        if ((await read($, lastRequestAtAtom)) !== null) {
+          startTicker($);
+        }
       });
     }
 
@@ -461,7 +559,14 @@ export const register: Register = (on) => {
       );
     }
 
-    if (left <= 0) {
+    // Each model has its own cache. Compared with the same reading at the last
+    // request, never with the id the API reports, which is written differently.
+    // The ticker goes on: switching back finds the old cache still warm.
+    const requestModel = await read($, modelAtom);
+    const model = requestModel === null ? null : await readModel($);
+    const isOtherModel = model !== null && model !== requestModel;
+
+    if (left <= 0 || isOtherModel) {
       const tokens = await read($, tokensAtom);
       const amount =
         tokens === null ? "the whole chat" : `${formatTokens(tokens)} tokens`;

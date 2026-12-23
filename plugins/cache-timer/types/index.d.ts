@@ -25,6 +25,10 @@ declare module "claude-code" {
       ttl: CacheTtl | null;
       /** last measured context size, in tokens */
       tokens: number | null;
+      /** the model's context window, in tokens */
+      window: number | null;
+      /** the main model at the last request, as `/model` shows it */
+      model: string | null;
       /** a Keep warm request is in flight */
       warming: boolean;
       lastPing: CachePing | null;

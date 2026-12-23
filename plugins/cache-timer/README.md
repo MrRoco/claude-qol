@@ -21,6 +21,9 @@ After each answer a row appears above the prompt:
 - The row hides while Claude is working and while a survey is open.
 - When the time is up, the row turns dim and says how many tokens the next message re-reads at
   full price. **Hide** puts it away until the next request.
+- After a switch to another model the row is cold too, as each model has its own cache. Switching
+  back in time makes it warm again.
+- After a compaction the row goes until the next answer: the old cache no longer fits the chat.
 - On a wide window (100 columns or more) the row takes at most half the width, so other rows
   have room beside it.
 
@@ -35,6 +38,10 @@ Cost: each press costs about the size of the chat at the cache-read rate, plus a
 the ping itself. For a chat of 40k tokens that is a cent or two. The row shows what the last
 press cost (`· kept warm ≈$0.02`) until the next answer, when Claude Code reports a cost.
 
+When the cache turns out to be gone already, the press pays full price for the whole chat. A
+message says so, with the cost, and the countdown starts from five minutes (the shorter
+lifetime, as the press does not report which one it got).
+
 The button does nothing in the first 10 seconds after an answer, and while a press is still
 running.
 
@@ -43,15 +50,15 @@ running.
 When the cache has gone cold on a big chat, the cold row also offers **Start fresh**, which runs
 the [fresh-start](../fresh-start/README.md) mod's command to write a handoff and continue in a
 new chat. The button only shows when fresh-start is installed and the chat is at or above
-fresh-start's threshold (250,000 tokens unless you changed it in `/config`).
+fresh-start's threshold (250,000 tokens unless you changed it in `/config`, or 70% of the
+model's context window when the threshold does not fit in it).
 
 ## Limits
 
 - The lifetime is only known after the first answer of a chat; before that there is no row.
 - The countdown is worked out from when the last request started. It is a close estimate, not
   a reading of the cache itself.
-- It is not known whether compaction updates the countdown; compaction builds a new cache
-  anyway.
+- A change of effort level can also drop part of the cache; the row does not notice that.
 - After a reload the ticker restarts from the last known time; a Keep warm press that was
   running during the reload is forgotten.
 - The press's cost is the session's cost just before and just after the ping, hence the `≈`:
@@ -62,6 +69,6 @@ fresh-start's threshold (250,000 tokens unless you changed it in `/config`).
 
 ## Privacy
 
-The mod keeps only times, token counts and the last press's cost, in memory for the
+The mod keeps only times, token counts, the model's name and the last press's cost, in memory for the
 conversation. It writes nothing to disk, logs or the network. Keep warm resends the chat's own
 request to Anthropic, the same data and destination as the chat itself, plus a fixed ping text.

@@ -14,12 +14,17 @@ const BRIEF =
 const MARKED = `>> ${BRIEF}`;
 const DROP = "prompt-shaper is reading your prompt.";
 const READY = "Brief ready in the prompt box. Edit and send it.";
+const READY_ROW = "◇ prompt-shaper · the brief is in the prompt box";
 const FAILED = "Could not shape the prompt; your text is back in the box.";
 const QUESTIONS_START =
   "You review a prompt someone wants to send to a coding assistant.";
 const BRIEF_START = "Rewrite the prompt into a brief for a coding assistant";
 const TIDY_START = "Rewrite the text so it reads clearly";
 const TIDY_READY = "Tidied text ready in the prompt box. Edit and send it.";
+const NOT_TIDIED =
+  "Could not tidy your text. It is back in the box: press Enter to send it.";
+const CLEAR = "Your prompt is clear already: sent as it is.";
+const CLEAR_IN_BOX = "Your prompt is clear already. Press Enter to send it.";
 const HINT =
   "Answer in the prompt box and press Enter. Start with >> to send Claude a message instead.";
 const noted = (number: number, total: number) =>
@@ -259,7 +264,7 @@ test("a typed prompt of 400+ characters is held and the row shows", async ($, on
   expect(request?.timeoutMs).toBe(30000);
   expect(request?.system?.startsWith(QUESTIONS_START)).toBe(true);
   expect(request?.system).toContain(
-    'Reply with JSON only: {"questions": ["..."]}',
+    'Reply with JSON only: {"isReady": true or false, "questions": ["..."]}',
   );
   expect(request?.prompt).toBe(`Project folder: project\n\nPrompt:\n${LONG}`);
 });
@@ -371,6 +376,11 @@ test("three questions: answer, skip, answer; the brief gets two Q/A pairs", asyn
     expect(engine.toasts).toEqual([READY]);
     // Nothing reached the chat: the answers were the mod's.
     expect(engine.entered).toEqual([]);
+    // Only the way back to the original is left, until it is closed.
+    expect(await rowText($, surface)).toBe(READY_ROW);
+    await onBand($, surface, async (ui) => {
+      await ui.press({ key: "close" });
+    });
     expect(await isRowEmpty($, surface)).toBe(true);
   }
 });
@@ -399,6 +409,41 @@ test("Skip all only tidies the text, adding nothing", async ($, on) => {
   expect(tidy?.prompt).toBe(LONG);
   await engine.release();
   expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
+  expect(engine.toasts).toEqual([TIDY_READY]);
+});
+
+test("a tidied text that is an answer to the prompt is not used", async ($, on) => {
+  const engine = world(on);
+  const loose =
+    "ok so i need something for the website, the client wants a contact form but also maybe a newsletter thing, not sure if that should be on the same page, they use mailchimp or maybe brevo, it needs to look nice on mobile, oh and the old form sent mails to the wrong address sometimes so that has to be fixed too, also they want to see the submissions somewhere, maybe in the CMS or just by mail, what do you think";
+  const tidied =
+    "I need something for the website. The client wants a contact form, and maybe a newsletter signup. I'm not sure if that should be on the same page. They use Mailchimp or maybe Brevo. It needs to look nice on mobile. The old form sometimes sent mails to the wrong address, so that has to be fixed too. They also want to see the submissions somewhere, maybe in the CMS or just by mail. What do you think?";
+  const wrong = [
+    "I'd put the newsletter signup in the footer, not on the contact page, use whichever provider they already pay for, and store every entry in the database with a notification as backup.",
+    // Quotes the prompt at length, around words of its own.
+    `I can't do this from here, because this session has no tools for reading files, so nothing was checked, changed or looked up. Please open the project first, then share the relevant folder, the current settings, both provider accounts, some examples and your preferred approach, after which I could start building. ${loose.slice(0, 260)}`,
+  ];
+  const skipAll = async (reply: string) => {
+    engine.filled.length = 0;
+    engine.toasts.length = 0;
+    engine.replies.push('{"questions": ["Which one?"]}', reply);
+    expect(await catchLong($, loose)).toEqual({ drop: DROP });
+    await onBand($, "terminal", async (ui) => {
+      await ui.press({ key: "skip-all" });
+    });
+    await settle();
+  };
+
+  for (const reply of wrong) {
+    await skipAll(reply);
+    // Marked, so Enter sends it as it is.
+    expect(engine.filled).toEqual([{ text: `>> ${loose}`, mode: "replace" }]);
+    expect(engine.toasts).toEqual([NOT_TIDIED]);
+    expect(await isRowEmpty($, "terminal")).toBe(true);
+  }
+
+  await skipAll(tidied);
+  expect(engine.filled).toEqual([{ text: `>> ${tidied}`, mode: "replace" }]);
   expect(engine.toasts).toEqual([TIDY_READY]);
 });
 
@@ -1001,4 +1046,301 @@ test("Cancel whose send throws puts the original back, marked", async ($, on) =>
 
   expect(engine.entered).toEqual([]);
   expect(engine.filled).toEqual([{ text: `>> ${LONG}`, mode: "replace" }]);
+});
+
+test("the reply's room and time grow with the prompt", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement one is here. ".repeat(280);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($, text);
+
+  // A rewrite is about as long as the text: well over 3 characters a token.
+  expect(engine.requests[1]?.maxTokens).toBeGreaterThan(text.length / 2);
+  expect(engine.requests[1]?.timeoutMs).toBeGreaterThan(30_000);
+});
+
+test("a prompt over 8,000 characters is sent as it is", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement. ".repeat(700);
+
+  const result = await submit($, text);
+  await settle();
+  expect(result.drop).toBeUndefined();
+  expect(result.text).toBe(text);
+  expect(engine.requests).toEqual([]);
+});
+
+test("/shape gives a text that is too long back, marked", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement. ".repeat(700).trim();
+
+  expect(await $.command.run({ ...SHAPE, args: text })).toEqual({
+    text: "This text is too long to shape (over 8,000 characters). It is back in the prompt box.",
+    isTextDisplayOnly: true,
+  });
+  await settle();
+  expect(engine.requests).toEqual([]);
+  expect(engine.filled).toEqual([{ text: `>> ${text}`, mode: "replace" }]);
+});
+
+test("Put original back swaps the brief for the original, once", async ($, on) => {
+  const engine = world(on);
+
+  for (const surface of SURFACES) {
+    for (const [box, expected] of [
+      [MARKED, `>> ${LONG}`],
+      // Text typed before the brief stays.
+      [`>> typed first\n\n${BRIEF}`, `>> typed first\n\n${LONG}`],
+      // An edited brief is kept, the original comes below it.
+      [`>> ${BRIEF.replace("importer", "exporter")}`, `>> ${BRIEF.replace("importer", "exporter")}\n\n${LONG}`],
+      ["", `>> ${LONG}`],
+    ] as const) {
+      engine.box = "";
+      engine.replies.push('{"questions": []}', BRIEF);
+      await catchLong($);
+      engine.filled.length = 0;
+      engine.box = box;
+
+      expect(await rowText($, surface)).toBe(READY_ROW);
+      await onBand($, surface, async (ui) => {
+        await ui.press({ key: "original" });
+        await settle();
+      });
+
+      expect(engine.filled).toEqual([{ text: expected, mode: "replace" }]);
+      expect(await isRowEmpty($, surface)).toBe(true);
+    }
+  }
+});
+
+test("a box that refuses the original shows it in the row", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+  engine.box = MARKED;
+  engine.isFillRefused = true;
+
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "original" });
+    await settle();
+  });
+  await onBand($, "terminal", async (ui) => {
+    expect((await ui.find({ type: "Text", text: /CSV importer/ }))?.text).toBe(
+      `>> ${LONG}`,
+    );
+  });
+});
+
+test("the way back goes once a prompt is sent; a slash command leaves it", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+
+  await submit($, "/help", { command: { name: "help", args: "" } });
+  expect(await rowText($, "terminal")).toBe(READY_ROW);
+
+  expect((await submit($, MARKED)).text).toBe(BRIEF);
+  await settle();
+  expect(await isRowEmpty($, "terminal")).toBe(true);
+});
+
+test("a new long prompt is caught while the way back still shows", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+
+  engine.replies.push('{"questions": ["Which one?"]}');
+  expect(await catchLong($, `${LONG} Second.`)).toEqual({ drop: DROP });
+  expect(await rowText($, "terminal")).toBe("◇ prompt-shaper · question 1 of 1");
+});
+
+test("a resume into another chat ends a run, as /clear does", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": ["Which one?"]}');
+  await catchLong($);
+
+  await $.session.end({
+    reason: "resume",
+    sessionId: "s1",
+    resume: {} as never,
+  });
+  await settle();
+  expect(engine.filled).toEqual([{ text: LONG, mode: "replace" }]);
+
+  // The next long prompt is caught again.
+  expect(await catchLong($)).toEqual({ drop: DROP });
+});
+
+test("a pasted trace, log or piece of code is sent as it is", async ($, on) => {
+  const engine = world(on);
+  const pastes = [
+    `Why does this fail?\nPHP Fatal error: Uncaught TypeError: x in /var/www/a.php:12\nStack trace:\n${Array.from({ length: 30 }, (_, i) => `#${i} /var/www/html/core/File${i}.php(${i}): run()`).join("\n")}`,
+    Array.from({ length: 12 }, (_, i) => `[2026-12-23 13:0${i % 10}:00] local.ERROR: Something went wrong again`).join("\n"),
+    `Make this shorter:\n${"  const total = items.length;\n  if (total > 0) {\n    run(total);\n  }\n".repeat(8)}`,
+  ];
+
+  for (const text of pastes) {
+    expect(text.length).toBeGreaterThan(400);
+    expect((await submit($, text)).text).toBe(text);
+  }
+
+  await settle();
+  expect(engine.requests).toEqual([]);
+
+});
+
+test("a prompt that has a structure already is sent at once", async ($, on) => {
+  const engine = world(on);
+  const line = "The importer reads the orders file of the shop and saves each order it finds. ";
+  const items = Array.from({ length: 6 }, (_, i) => `the form must do point ${i} of the client`);
+  const shaped = [
+    `## Task\n${line.repeat(3)}\n\n## Done when\n${line.repeat(3)}`,
+    `**Goal**\n${line.repeat(3)}\n**Constraints**\n${line.repeat(3)}`,
+    `Goal: ${line.repeat(3)}\nConstraints: ${line.repeat(3)}`,
+    `<task>\n${line.repeat(3)}\n</task>\n<context>\n${line.repeat(3)}\n</context>`,
+    `${line.repeat(3)}\n${items.map((item) => `- ${item}`).join("\n")}`,
+    `${line.repeat(3)}\n${items.map((item, i) => `${i + 1}. ${item}`).join("\n")}`,
+  ];
+
+  for (const text of shaped) {
+    const pasted = `<pasted_content id="ab12">\n${text}\n</pasted_content id="ab12">`;
+
+    for (const entered of [text, pasted, `Do this:\n\n${pasted}`]) {
+      expect(entered.length).toBeGreaterThan(400);
+      expect((await submit($, entered)).text).toBe(entered);
+    }
+  }
+
+  await settle();
+  expect(engine.requests).toEqual([]);
+
+  // One label, or line breaks alone, is no structure yet.
+  expect(await submit($, `Note: ${line.repeat(3)}\n${line.repeat(3)}`)).toEqual({ drop: DROP });
+});
+
+test("a clear prompt is sent as entered, with no questions and no brief", async ($, on) => {
+  const engine = world(on);
+  // Questions beside the verdict are left out: a clear prompt gets none.
+  engine.replies.push('{"isReady": true, "questions": ["Which one?"]}');
+  const pasted = `<pasted_content id="ab12">\n${LONG}\n</pasted_content id="ab12">`;
+  expect(await catchLong($, pasted)).toEqual({ drop: DROP });
+
+  expect(engine.entered).toEqual([pasted]);
+  expect(engine.requests.length).toBe(1);
+  expect(engine.filled).toEqual([]);
+  expect(engine.toasts).toEqual([CLEAR]);
+  expect(await isRowEmpty($, "terminal")).toBe(true);
+});
+
+test("a clear prompt with an @ mention waits in the box for Enter", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"isReady": true, "questions": []}');
+  const withMention = `${LONG} See @src/Importer.php for the current code.`;
+  await catchLong($, withMention);
+
+  expect(engine.entered).toEqual([]);
+  expect(engine.filled).toEqual([
+    { text: `>> ${withMention}`, mode: "replace" },
+  ]);
+  expect(engine.toasts).toEqual([CLEAR_IN_BOX]);
+});
+
+test("only a plain true counts as clear", async ($, on) => {
+  const engine = world(on);
+
+  for (const verdict of ["false", '"true"', "1", "null"]) {
+    engine.filled.length = 0;
+    engine.replies.push(`{"isReady": ${verdict}, "questions": []}`, BRIEF);
+    await catchLong($);
+    expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
+  }
+
+  expect(engine.entered).toEqual([]);
+});
+
+test("/shape shapes a clear or structured prompt too: it was asked for", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"isReady": true, "questions": []}', BRIEF);
+  const text = "## Task\nBuild it.\n## Done when\nIt works.";
+  await $.command.run({ ...SHAPE, args: text } as never);
+  await settle();
+
+  expect(engine.requests.length).toBe(2);
+  expect(engine.entered).toEqual([]);
+  expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
+});
+
+test(">> after a blank line or space skips shaping too", async ($, on) => {
+  const engine = world(on);
+
+  expect((await submit($, `\n >> ${LONG}`)).text).toBe(LONG);
+  await settle();
+  expect(engine.requests).toEqual([]);
+});
+
+test("a dropped prompt that shows as a pasted-text label is cleared too", async ($, on) => {
+  const engine = world(on);
+  const rounds: [string, string, boolean][] = [
+    [LONG, "[Pasted text #1]", true],
+    [`Look: ${LONG}`, "Look: [Pasted text #2 +12 lines]", true],
+    // Other text stands beside the label: that is typed after the drop.
+    [LONG, "[Pasted text #1] and more", false],
+    [`Look: ${LONG}`, "See: [Pasted text #1]", false],
+  ];
+
+  for (const [entered, box, isCleared] of rounds) {
+    engine.box = box;
+    engine.filled.length = 0;
+    engine.replies.push('{"questions": ["Which one?"]}');
+    await catchLong($, entered);
+    await settle();
+
+    expect(engine.filled).toEqual(
+      isCleared ? [{ text: "", mode: "replace" }] : [],
+    );
+    await onBand($, "terminal", async (ui) => {
+      await ui.press({ key: "cancel" });
+    });
+    await settle();
+  }
+});
+
+test("the tags around a long paste stay out of the box and the requests", async ($, on) => {
+  const engine = world(on);
+  const tagged = `Build this:\n<pasted_content id="ab12">\n${LONG}\n</pasted_content id="ab12">`;
+  const plain = `Build this:\n${LONG}`;
+
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($, tagged);
+  expect(engine.requests[0]?.prompt).toBe(
+    `Project folder: project\n\nPrompt:\n${plain}`,
+  );
+  expect(engine.requests[1]?.prompt).toBe(plain);
+
+  engine.box = MARKED;
+  engine.filled.length = 0;
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "original" });
+    await settle();
+  });
+  expect(engine.filled).toEqual([{ text: `>> ${plain}`, mode: "replace" }]);
+
+  // Cancel sends what was entered, tags and all, as Claude Code would.
+  engine.box = "";
+  engine.replies.push('{"questions": ["Which one?"]}');
+  await catchLong($, tagged);
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "cancel" });
+  });
+  await settle();
+  expect(engine.entered).toEqual([tagged]);
+});
+
+test(">> as the first thing in a paste skips shaping", async ($, on) => {
+  const engine = world(on);
+  const text = `<pasted_content id="ab12">\n>> ${LONG}\n</pasted_content id="ab12">`;
+
+  expect((await submit($, text)).text).toBe(LONG);
+  await settle();
+  expect(engine.requests).toEqual([]);
 });

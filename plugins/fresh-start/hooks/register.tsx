@@ -17,6 +17,8 @@ const COMMAND_DESCRIPTION =
 
 const DEFAULT_THRESHOLD = 250_000;
 const MIN_THRESHOLD = 20_000;
+// Used instead of a threshold the model's window can never reach.
+const WINDOW_SHARE = 0.7;
 const MAX_RUNS = 20;
 const RUNS_KEY = "runs";
 const TICK_MS = 1000;
@@ -45,13 +47,16 @@ that has none of this context. Reply with only the handoff, in Markdown, with th
 ## Problems solved - errors met and how they were fixed, so they are not repeated
 ## Next steps - numbered, concrete, in order
 
-Keep it complete but tight. Never include passwords, API keys, tokens or other secrets. Refer
-to people outside the team by role, not by name, unless the work cannot continue without it.`;
+Keep the headings exactly as written above, in English. Keep it complete but tight.
+Never include passwords, API keys, tokens or other secrets. Refer to people outside the team
+by role, not by name, unless the work cannot continue without it.`;
 
 const TEXT_STARTED = "Writing a handoff of this chat.";
 const TEXT_BUSY = "A handoff is already in progress.";
 const ERROR_SUBMIT = "Could not ask Claude for the handoff.";
 const ERROR_UNFINISHED = "Claude did not finish the handoff.";
+const ERROR_NO_HANDOFF =
+  "Claude's reply was not a handoff. Try /fresh again.";
 const ERROR_SAVE = "Could not save the handoff";
 const ERROR_NO_ROOT = "no project folder";
 
@@ -115,6 +120,22 @@ const readThreshold = (options: PluginOptions | undefined): number => {
     ? value
     : DEFAULT_THRESHOLD;
 };
+
+/** The threshold that counts in this window: one that never fits is lowered. */
+const thresholdIn = (threshold: number, window: number): number =>
+  threshold < window ? threshold : Math.floor(window * WINDOW_SHARE);
+
+const HANDOFF_TITLE = /^#{1,3}[ \t]+handoff\b/im;
+const HANDOFF_SECTION =
+  /^#{1,4}[ \t]+(goal|done so far|current state|decisions and rules|key files and commands|problems solved|next steps)\b/gim;
+
+/**
+ * Whether a reply is the handoff asked for: its title, or two of its sections.
+ * The turn's final text can be a closing remark or another turn's answer, and
+ * Start fresh would clear the chat with only that text kept.
+ */
+const isHandoff = (text: string): boolean =>
+  HANDOFF_TITLE.test(text) || (text.match(HANDOFF_SECTION)?.length ?? 0) >= 2;
 
 const formatTokens = (tokens: number | null): string =>
   tokens === null ? "?" : `${Math.round(tokens / 1000)}k`;
@@ -618,13 +639,13 @@ export const register: Register = (on, options) => {
     return next(e);
   });
 
-  // A `/clear` mid-run drops the turn being waited for; `handoffText` stays,
-  // as the Start fresh press needs it after its own `/clear`.
+  // A `/clear` or a resume into another chat mid-run drops the turn being
+  // waited for; `handoffText` stays only for Start fresh's own `/clear`.
   on("session.end", ($, e, next) => {
-    if (e.reason === "clear") {
+    if (e.reason === "clear" || e.reason === "resume") {
       dropPendingTurn();
       otherPrompts.length = 0;
-      // The person's own /clear: no reason left to hold the text in memory.
+      // The person's own doing: no reason left to hold the text in memory.
       if (!isStartFreshClearing) {
         handoffText = null;
       }
@@ -644,7 +665,16 @@ export const register: Register = (on, options) => {
       await safely(async () => {
         await update($, tokensAtom, () => tokens);
 
-        if (tokens < threshold || (await read($, dismissedAtom))) {
+        if (tokens < thresholdIn(threshold, e.context.window)) {
+          // A compaction made the chat small again: the offer goes with it.
+          await update($, stepAtom, (step) =>
+            step === "offer" ? "idle" : step,
+          );
+
+          return;
+        }
+
+        if (await read($, dismissedAtom)) {
           return;
         }
 
@@ -745,6 +775,13 @@ export const register: Register = (on, options) => {
     await safely(async () => {
       if (answer === "") {
         await fail($, ERROR_UNFINISHED, run, "writing");
+
+        return;
+      }
+
+      // No Copy either: the text is no handoff, and it is still in the chat.
+      if (!isHandoff(answer)) {
+        await fail($, ERROR_NO_HANDOFF, run, "writing");
 
         return;
       }

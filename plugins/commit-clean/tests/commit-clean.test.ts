@@ -416,3 +416,106 @@ test("other tools are not touched", async ($, on) => {
   await $.tool.call({ tool: "Read", file_path: "/tmp/x" } as never);
   expect(seen).toEqual(["Read"]);
 });
+
+test("a commit in a subshell is cleaned and keeps its parenthesis", async ($, on) => {
+  const shell = world(on);
+
+  await bash($, `(cd web && git commit -m 'fix: x' -m '${CO_AUTHOR}')`);
+  await bash($, `(cd web && git commit -m "fix: x\n\n${CO_AUTHOR}")`);
+  await bash($, `(cd web && ${heredocCommit(`fix: x\n\n${CO_AUTHOR}`)})`);
+  await bash($, `( git commit -m 'fix: x' -m '${CO_AUTHOR}' ) && git push`);
+
+  expect(shell.ran).toEqual([
+    "(cd web && git commit -m 'fix: x')",
+    '(cd web && git commit -m "fix: x")',
+    `(cd web && ${heredocCommit("fix: x")})`,
+    "( git commit -m 'fix: x' ) && git push",
+  ]);
+});
+
+test("a bad subject in a subshell is denied, named without the parenthesis", async ($, on) => {
+  const shell = world(on);
+
+  for (const command of [
+    "(cd web && git commit -m 'Bad subject')",
+    "(git commit -m 'Bad subject')",
+    "((cd web; git commit -m 'Bad subject') && ls)",
+  ]) {
+    expect((await bash($, command)).deny).toBe(hint("Bad subject"));
+  }
+
+  expect(shell.ran).toEqual([]);
+});
+
+test("parentheses that are no subshell are not read as commands", async ($, on) => {
+  const shell = world(on);
+  const commands = [
+    "words=(git commit -m 'Bad subject') && echo ok",
+    "echo $((1 + (2 * 3))) && git commit -m 'fix: x'",
+    "case $x in (a) git status ;; esac; echo commit",
+    "git log --format='(git commit -m x)' && diff <(git show a) <(git show b)",
+  ];
+
+  for (const command of commands) {
+    expect((await bash($, command)).deny).toBeUndefined();
+  }
+
+  expect(shell.ran).toEqual(commands);
+});
+
+test("a commit after a line continuation is checked and cleaned", async ($, on) => {
+  const shell = world(on);
+
+  expect(
+    (await bash($, "git add . && \\\n  git commit -m 'Bad subject'")).deny,
+  ).toBe(hint("Bad subject"));
+  expect(
+    (await bash($, "git commit -m \\\n  'Bad subject'")).deny,
+  ).toBe(hint("Bad subject"));
+
+  await bash(
+    $,
+    `git add . && \\\n  git commit -m "fix: x\n\n${CO_AUTHOR}"\\\n  --no-verify`,
+  );
+  expect(shell.ran).toEqual([
+    'git add . && \\\n  git commit -m "fix: x"\\\n  --no-verify',
+  ]);
+});
+
+test("git's global options before commit do not hide it", async ($, on) => {
+  const shell = world(on);
+
+  await bash($, `git --no-pager commit -m "fix: x\n\n${CO_AUTHOR}"`);
+  await bash(
+    $,
+    `git --git-dir=a/.git --work-tree a -P commit -m 'fix: x' -m '${CO_AUTHOR}'`,
+  );
+
+  expect(shell.ran).toEqual([
+    'git --no-pager commit -m "fix: x"',
+    "git --git-dir=a/.git --work-tree a -P commit -m 'fix: x'",
+  ]);
+});
+
+test("git's other own subjects and a hyphenated first word pass", async ($, on) => {
+  const shell = world(on);
+  const commands = [
+    "fixup! feat: add x",
+    "squash! feat: add x",
+    "amend! feat: add x",
+    "Merge tag v1.2.0",
+    "Merge commit abc123",
+    "Merge branches a and b",
+    'Reapply "feat: x"',
+    "feat: fixed-width layout",
+  ].map((subject) => `git commit -m '${subject}'`);
+
+  for (const command of commands) {
+    await bash($, command);
+  }
+
+  expect(shell.ran).toEqual(commands);
+  expect((await bash($, "git commit -m 'feat: fixed layout'")).deny).toBe(
+    hint("feat: fixed layout"),
+  );
+});

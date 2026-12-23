@@ -11,10 +11,10 @@ const NOTE_REMOVED =
 const SUBJECT_PATTERN =
   /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: \S/;
 const GIT_DEFAULT_SUBJECT =
-  /^(Merge (branch|pull request|remote-tracking branch) \S|Revert ".+"$)/;
+  /^(Merge (branch|branches|tag|commit|pull request|remote-tracking branch|remote-tracking branches) \S|(Revert|Reapply) ".+"$|(fixup|squash|amend)! \S)/;
 // A summary that reports what was done instead of saying what the commit does.
 const PAST_TENSE_START =
-  /^(added|adds|fixed|fixes|updated|updates|removed|removes|changed|changes)\b/i;
+  /^(added|adds|fixed|fixes|updated|updates|removed|removes|changed|changes)(?![\w-])/i;
 
 const denyText = (subject: string, maxLength: number): string =>
   `commit-clean: the subject "${subject}" is not in the project's commit format. ` +
@@ -164,11 +164,16 @@ const readDelimiter = (
   return { delimiter, isQuoted, end: i };
 };
 
+/** Whether the segment so far holds only blanks and line continuations. */
+const isCommandStart = (text: string): boolean => /^(\s|\\\n)*$/.test(text);
+
 /**
  * Splits shell text into segments on `&&`, `||`, `;`, `|`, `&` and newlines,
  * outside quotes, substitutions and heredoc bodies. A heredoc belongs to the
- * segment whose `<<` opened it, also when its body follows a later `|`. In `isSubst` mode it reads the inside of a
- * `$( … )` and returns the position after its closing parenthesis.
+ * segment whose `<<` opened it, also when its body follows a later `|`. The
+ * parentheses of a subshell end a segment too, so its commands are read alone.
+ * In `isSubst` mode it reads the inside of a `$( … )` and returns the position
+ * after its closing parenthesis.
  */
 const scan = (
   src: string,
@@ -184,7 +189,8 @@ const scan = (
   let segmentStart = start;
   let heredocs: Heredoc[] = [];
   let pending: PendingHeredoc[] = [];
-  let parens = 0;
+  // The open parentheses, true for a subshell's: only those end a segment.
+  const parens: boolean[] = [];
   let pos = start;
 
   const closeSegment = (end: number, next: number, separator: string): void => {
@@ -280,10 +286,18 @@ const scan = (
       });
       pos = read.end;
     } else if (char === "(") {
-      parens += 1;
+      // A subshell opens where a command may start; `a=(…)`, `<(…)` and `f()`
+      // hold no command of this list.
+      const isSubshell = isCommandStart(src.slice(segmentStart, pos));
+      parens.push(isSubshell);
+
+      if (isSubshell) {
+        closeSegment(pos, pos + 1, "(");
+      }
+
       pos += 1;
     } else if (char === ")") {
-      if (parens === 0) {
+      if (parens.length === 0) {
         if (!isSubst || pending.length > 0) {
           throw new ParseError("unbalanced parenthesis");
         }
@@ -293,7 +307,10 @@ const scan = (
         return { end: pos + 1, segments };
       }
 
-      parens -= 1;
+      if (parens.pop() === true) {
+        closeSegment(pos, pos + 1, ")");
+      }
+
       pos += 1;
     } else if (char === "\n") {
       const after = pending.length > 0 ? readBodies(pos + 1) : pos + 1;
@@ -341,6 +358,24 @@ const wordsOf = (src: string, segment: Segment): Word[] => {
 
   while (pos < segment.end) {
     const char = src[pos] ?? "";
+    // A line continuation is nothing to the shell: between words, or at the
+    // end of one, it belongs to no word.
+    const isContinuation = char === "\\" && src[pos + 1] === "\n";
+
+    if (
+      isContinuation &&
+      (wordStart === -1 ||
+        pos + 2 >= segment.end ||
+        /\s/.test(src[pos + 2] ?? ""))
+    ) {
+      if (wordStart !== -1) {
+        words.push({ start: wordStart, end: pos });
+        wordStart = -1;
+      }
+
+      pos += 2;
+      continue;
+    }
 
     if (/\s/.test(char)) {
       if (wordStart !== -1) {
@@ -419,7 +454,8 @@ const decodeWord = (raw: string): string | null => {
     const char = raw[i] ?? "";
 
     if (char === "\\") {
-      decoded += raw[i + 1] ?? "";
+      // A line continuation inside a word joins its two halves.
+      decoded += raw[i + 1] === "\n" ? "" : (raw[i + 1] ?? "");
       i += 2;
     } else if (char === "'") {
       const close = raw.indexOf("'", i + 1);
@@ -575,6 +611,23 @@ const messagePart = (
   };
 };
 
+// git's own options that may stand before `commit`; with any other one the
+// call passes unchecked.
+const GIT_OPTIONS_WITH_VALUE = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+]);
+const GIT_OPTIONS_ALONE = new Set([
+  "-p",
+  "--paginate",
+  "-P",
+  "--no-pager",
+  "--no-optional-locks",
+  "--literal-pathspecs",
+]);
 // Long options whose value may follow as the next word.
 const LONG_WITH_VALUE = new Set([
   "--author",
@@ -676,8 +729,19 @@ const commitParts = (
 
   let index = 1;
 
-  while (words[index]?.value === "-C" || words[index]?.value === "-c") {
-    index += 2;
+  for (;;) {
+    const option = words[index]?.value ?? "";
+
+    if (GIT_OPTIONS_WITH_VALUE.has(option)) {
+      index += 2;
+    } else if (
+      GIT_OPTIONS_ALONE.has(option) ||
+      GIT_OPTIONS_WITH_VALUE.has(option.split("=")[0] ?? "")
+    ) {
+      index += 1;
+    } else {
+      break;
+    }
   }
 
   if (words[index]?.value !== "commit") {
