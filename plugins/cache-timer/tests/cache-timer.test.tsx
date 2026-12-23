@@ -92,6 +92,8 @@ type World = {
   // The usage the next main or subagent step reports.
   step: { usage: TurnUsage | null };
   cost: { usd: number | undefined };
+  // What `/model` shows; undefined makes the read fail.
+  model: { name: string | undefined };
   advance: (ms: number) => Promise<void>;
 };
 
@@ -110,6 +112,7 @@ const world = (on: On, options: WorldOptions = {}): World => {
     fork: { reply: ANSWERED, cost: 0.02 },
     step: { usage: WRITE_1H },
     cost: { usd: 1 },
+    model: { name: "opus" },
     advance: (ms) => clock.advance(ms),
   };
 
@@ -142,6 +145,11 @@ const world = (on: On, options: WorldOptions = {}): World => {
 
     return { value: undefined };
   });
+  on("session.model", () =>
+    result.model.name === undefined
+      ? { deny: "no model" }
+      : { value: result.model.name },
+  );
   on("session.usage", () => ({
     value: {
       startedAt: START,
@@ -933,4 +941,163 @@ test("from 100 columns the row takes at most half; below that the full width", a
       { bodyColumns: 120 },
     );
   }
+});
+
+const SUMMARY = [{ role: "user" as const, text: "summary", toolUses: [] }];
+
+const compact = (
+  $: Engine,
+  extra: { trigger?: "manual" | "precompute"; agentId?: string } = {},
+) =>
+  $.session.compact({
+    trigger: extra.trigger ?? "manual",
+    messages: SUMMARY,
+    ...(extra.agentId === undefined ? {} : { agentId: extra.agentId }),
+  });
+
+test("a compaction of the main chat ends the countdown until the next answer", async ($, on) => {
+  const engine = world(on);
+  on("session.compact", () => ({ messages: SUMMARY, tokensAfter: 9_000 }));
+  await answer($, engine);
+
+  expect(await compact($)).toMatchObject({ tokensAfter: 9_000 });
+
+  for (const surface of SURFACES) {
+    await onBand($, surface, async (ui) => {
+      expect(await ui.keepsBeneath()).toBe(true);
+    });
+  }
+
+  // Nothing is drawn, so nothing is redrawn either.
+  const before = engine.invalidates.count;
+  await engine.advance(MINUTE);
+  expect(engine.invalidates.count).toBe(before);
+
+  await answer($, engine);
+  await onBand($, "terminal", async (ui) => {
+    expect(await textOf(ui, /Cache warm/)).toBeDefined();
+  });
+});
+
+test("a subagent's, a precomputed or a skipped compaction leaves the countdown", async ($, on) => {
+  const engine = world(on);
+  let isSkipped = false;
+  on("session.compact", () =>
+    isSkipped ? { skip: "blocked" } : { messages: SUMMARY },
+  );
+  await answer($, engine);
+
+  await compact($, { agentId: "agent-1" });
+  await compact($, { trigger: "precompute" });
+  isSkipped = true;
+  await compact($);
+
+  await onBand($, "terminal", async (ui) => {
+    expect(await textOf(ui, /left/)).toBe("▏ 1:00:00 left");
+  });
+});
+
+test("another model makes the row cold; switching back makes it warm again", async ($, on) => {
+  const engine = world(on);
+  await measure($, 40_000);
+  await answer($, engine);
+  engine.model.name = "sonnet";
+
+  for (const surface of SURFACES) {
+    await onBand($, surface, async (ui) => {
+      expect(await textOf(ui, /Cache cold/)).toBe(
+        "○ Cache cold · the next message re-reads 40k tokens at full price",
+      );
+      expect(await ui.find({ type: "Button", key: "keep-warm" })).toBeUndefined();
+    });
+  }
+
+  engine.model.name = "opus";
+  await engine.advance(MINUTE);
+  await onBand($, "terminal", async (ui) => {
+    expect(await textOf(ui, /left/)).toBe("▏ 59:00 left");
+  });
+
+  // An unreadable model is no reason to call the cache cold.
+  engine.model.name = undefined;
+  await onBand($, "terminal", async (ui) => {
+    expect(await textOf(ui, /left/)).toBe("▏ 59:00 left");
+  });
+});
+
+test("a Keep warm press that missed the cache says so and counts from five minutes", async ($, on) => {
+  const engine = world(on);
+  await answer($, engine);
+  await engine.advance(3 * MINUTE);
+  engine.fork = {
+    cost: 1.26,
+    reply: {
+      ...ANSWERED,
+      usage: { ...ZERO, input_tokens: 20, cache_creation_input_tokens: 252_000 },
+    } as ModelForkResult,
+  };
+
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "keep-warm" });
+  });
+  await engine.advance(0);
+
+  expect(engine.toasts).toEqual([
+    "The cache was already cold: Keep warm re-read the chat at full price (≈$1.26).",
+  ]);
+
+  for (const surface of SURFACES) {
+    await onBand($, surface, async (ui) => {
+      expect(await textOf(ui, /left/)).toBe("▏ 5:00 left");
+      expect(await textOf(ui, /· 5 min/)).toBe(" · 5 min");
+      expect(await textOf(ui, /kept warm/)).toBeUndefined();
+    });
+  }
+});
+
+test("a Keep warm press that cached nothing ends the countdown", async ($, on) => {
+  const engine = world(on);
+  await answer($, engine);
+  await engine.advance(3 * MINUTE);
+  engine.fork.reply = {
+    ...ANSWERED,
+    usage: { ...ZERO, input_tokens: 43_000 },
+  } as ModelForkResult;
+
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "keep-warm" });
+  });
+  await engine.advance(0);
+
+  expect(engine.toasts.length).toBe(1);
+  await onBand($, "terminal", async (ui) => {
+    expect(await ui.keepsBeneath()).toBe(true);
+  });
+});
+
+test("Start fresh follows fresh-start's own limits: its minimum and the window", async ($, on) => {
+  const engine = world(on, { commands: [FRESH_LISTED], threshold: 10_000 });
+  const isOffered = async () => {
+    let isFound = false;
+    await onBand($, "terminal", async (ui) => {
+      isFound =
+        (await ui.find({ type: "Button", key: "start-fresh" })) !== undefined;
+    });
+
+    return isFound;
+  };
+  await answer($, engine, WRITE_5M);
+  await engine.advance(6 * MINUTE);
+
+  // Below fresh-start's minimum the setting falls back to 250k there too.
+  await measure($, 12_000);
+  expect(await isOffered()).toBe(false);
+
+  // 250k never fits a 200k window: 70% of the window counts instead.
+  await $.session.measure({
+    context: { tokens: 150_000, window: 200_000, percent: 75 },
+    rateLimits: [],
+    changed: ["context"],
+  });
+  expect(await isOffered()).toBe(true);
 });
