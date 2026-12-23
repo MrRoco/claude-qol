@@ -344,10 +344,11 @@ test(
     world(on);
     await startSession($);
 
-    expect(await $.command.run(MASK)).toEqual({
-      text: "Masking is on. Rows printed before now may still show unmasked.",
-      isTextDisplayOnly: true,
-    });
+    const turnedOn = await $.command.run(MASK);
+    expect(turnedOn).toMatchObject({ isTextDisplayOnly: true });
+    expect(turnedOn.text).toMatch(/^Masking is on\. Rows printed before now/);
+    // Without this setting the live preview can show an answer unmasked.
+    expect(turnedOn.text).toContain("Reduce motion in /config");
     expect(await $.command.run(MASK)).toEqual({
       text: "Masking is off.",
       isTextDisplayOnly: true,
@@ -611,7 +612,7 @@ const REPLY = [
   text(1, "Second"),
 ];
 
-test("while on, an answer is held until its block is whole, then passed on unchanged", async ($, on) => {
+test("while on, an answer is held until its block is whole, then passed on in one piece", async ($, on) => {
   const log: string[] = [];
   world(on);
   streaming(on, REPLY, log);
@@ -619,13 +620,18 @@ test("while on, an answer is held until its block is whole, then passed on uncha
   await $.command.run(MASK);
 
   const { received, result } = await readStep($, log);
-  expect(received).toEqual(REPLY);
+  expect(received).toEqual([
+    text(0, "Mail piet@example.nl"),
+    text(1, "Second"),
+  ]);
   expect(result.answer).toBe("whole");
-  expect(log.indexOf("got Mail pi")).toBeGreaterThan(
+  expect(log.indexOf("got Mail piet@example.nl")).toBeGreaterThan(
     log.indexOf("sent et@example.nl"),
   );
   // Block 0 does not wait for the whole reply.
-  expect(log.indexOf("got Mail pi")).toBeLessThan(log.indexOf("got Second"));
+  expect(log.indexOf("got Mail piet@example.nl")).toBeLessThan(
+    log.indexOf("got Second"),
+  );
 });
 
 test("while off, an answer streams as it comes", async ($, on) => {
@@ -653,9 +659,9 @@ test("masking switched on during an answer holds the rest of it", async ($, on) 
   await startSession($);
 
   const { received } = await readStep($, log);
-  expect(received).toEqual(chunks);
+  expect(received).toEqual([text(0, "a"), text(0, "b"), text(0, "cd")]);
   expect(log.indexOf("got b")).toBeLessThan(log.indexOf("sent c"));
-  expect(log.indexOf("got c")).toBeGreaterThan(log.indexOf("sent d"));
+  expect(log.indexOf("got cd")).toBeGreaterThan(log.indexOf("sent d"));
 });
 
 test("the status line is masked while on", OPTIONS, async ($, on) => {

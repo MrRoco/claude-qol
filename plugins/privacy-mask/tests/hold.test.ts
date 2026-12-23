@@ -37,26 +37,42 @@ const run = async (
   return { out, after };
 };
 
-test("a block goes out only once the next one starts, in order", async () => {
-  const chunks = [engine(1), text(0, "a"), text(0, "b"), text(1, "c")];
-  const { out, after } = await run(chunks);
+test("a block goes out in one piece once the next one starts", async () => {
+  const { out, after } = await run([
+    engine(1),
+    text(0, "a"),
+    text(0, "b"),
+    text(1, "c"),
+  ]);
 
-  expect(out).toEqual(chunks);
-  expect(after).toEqual([1, 4, 4, 4]);
+  expect(out).toEqual([engine(1), text(0, "ab"), text(1, "c")]);
+  expect(after).toEqual([1, 4, 4]);
 });
 
-test("an engine item between two pieces does not let the first go", async () => {
-  const chunks = [text(0, "a"), engine(1), text(0, "b"), engine(2)];
-  const { out, after } = await run(chunks);
+test("an engine item between two pieces waits and follows the text", async () => {
+  const { out, after } = await run([
+    text(0, "a"),
+    engine(1),
+    text(0, "b"),
+    engine(2),
+  ]);
 
-  expect(out).toEqual(chunks);
-  expect(after).toEqual([4, 4, 4, 4]);
+  expect(out).toEqual([text(0, "ab"), engine(1), engine(2)]);
+  expect(after).toEqual([4, 4, 4]);
 });
 
 test("nothing is held while off, and what was held goes once switched off", async () => {
   const chunks = [text(0, "a"), engine(1), text(0, "b")];
 
-  expect((await run(chunks, () => false)).after).toEqual([1, 2, 3]);
-  expect((await run(chunks, (sent) => sent < 3)).after).toEqual([3, 3, 3]);
-  expect((await run(chunks, (sent) => sent >= 2)).after).toEqual([1, 2, 3]);
+  const off = await run(chunks, () => false);
+  expect(off.out).toEqual(chunks);
+  expect(off.after).toEqual([1, 2, 3]);
+
+  const switchedOff = await run(chunks, (sent) => sent < 3);
+  expect(switchedOff.out).toEqual(chunks);
+  expect(switchedOff.after).toEqual([3, 3, 3]);
+
+  const switchedOn = await run(chunks, (sent) => sent >= 2);
+  expect(switchedOn.out).toEqual(chunks);
+  expect(switchedOn.after).toEqual([1, 2, 3]);
 });

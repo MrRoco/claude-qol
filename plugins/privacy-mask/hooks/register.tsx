@@ -20,7 +20,7 @@ const COMMAND_DESCRIPTION =
 const MODE_LABEL: ModeLabel = "masked";
 
 const TEXT_ON =
-  "Masking is on. Rows printed before now may still show unmasked.";
+  "Masking is on. Rows printed before now may still show unmasked. Before you record, also turn on Reduce motion in /config: without it an answer can flash by unmasked.";
 const TEXT_OFF = "Masking is off.";
 const COMMAND_HINT = "[on|off]";
 const TEXT_USAGE = "Usage: /mask, /mask on or /mask off.";
@@ -215,10 +215,11 @@ export const register: Register = (on, options) => {
     };
   }).catch(() => ({ text: TEXT_FAILED, isTextDisplayOnly: true as const }));
 
-  // The terminal draws an answer's text as it streams, before the row that the
-  // AssistantMessage hook masks. While on, each block's text is held until the
-  // block is whole and then passed on unchanged: Claude and the transcript
-  // keep the real text, and only the live preview is lost.
+  // The terminal previews an answer's text as it streams, before the row that
+  // the AssistantMessage hook masks, and no hook can mask that preview. While
+  // on, each block is held until it is whole, so the preview has next to no
+  // time; only the person's Reduce motion setting takes it away. Claude and
+  // the transcript keep the real text.
   on("turn.step", async function* ($, e, next) {
     try {
       await readIsOn($);

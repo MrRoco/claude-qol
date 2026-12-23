@@ -1,19 +1,34 @@
 import type { TurnStepChunk } from "claude-code";
 
 /**
- * Passes a response's chunks on unchanged and in order, but holds each block
- * of text until it is whole, so no half-drawn answer shows on screen.
+ * Holds each block of text until it is whole and passes it on in one piece.
  *
- * An engine item may be a ping between two pieces of a block, so it is held
- * with them and does not end the block; anything else does. `isHolding` is
- * asked at every chunk: once false, what was held goes out at once.
+ * Whatever is passed on shows in the terminal's live preview, unmasked, until
+ * the engine has the end of the block. No hook can mask that preview, so the
+ * time in between is kept as short as can be: one piece of text, then all
+ * that came with it. The text itself is never changed.
+ *
+ * An engine item may be a ping between two pieces of a block, so it waits with
+ * them and does not end the block; anything else does. `isHolding` is asked at
+ * every chunk: once false, what was held goes out at once.
  */
 export async function* holdText(
   chunks: AsyncIterable<TurnStepChunk>,
   isHolding: () => boolean,
 ): AsyncGenerator<TurnStepChunk, void> {
-  let held: TurnStepChunk[] = [];
   let block: number | null = null;
+  let text = "";
+  let waiting: TurnStepChunk[] = [];
+
+  const release = (): TurnStepChunk[] => {
+    const released: TurnStepChunk[] =
+      block === null ? [] : [{ kind: "text", index: block, text }, ...waiting];
+    block = null;
+    text = "";
+    waiting = [];
+
+    return released;
+  };
 
   for await (const chunk of chunks) {
     const isSameBlock =
@@ -22,21 +37,18 @@ export async function* holdText(
         (chunk.kind === "text" && chunk.index === block));
 
     if (!isSameBlock || !isHolding()) {
-      yield* held;
-      held = [];
-      block = null;
+      yield* release();
     }
 
     if (chunk.kind === "text" && isHolding()) {
       block = chunk.index;
-    }
-
-    if (block === null) {
-      yield chunk;
+      text += chunk.text;
+    } else if (block !== null) {
+      waiting.push(chunk);
     } else {
-      held.push(chunk);
+      yield chunk;
     }
   }
 
-  yield* held;
+  yield* release();
 }

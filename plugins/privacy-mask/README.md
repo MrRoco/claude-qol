@@ -21,6 +21,9 @@ claude plugin install privacy-mask@qol
   before you start recording.
 - While masking is on, Claude's answers do not stream live: each block of text appears at once
   when it is whole. If you interrupt Claude, the part not shown yet may be missing on screen.
+- **Before you record, also turn on Reduce motion in `/config`.** When a block is whole, Claude
+  Code can show it for a moment as a live preview, before the masked text takes its place. A mod
+  cannot mask that preview. With Reduce motion on, there is no preview.
 - The switch stays as it is until you use `/mask` again, also after `/clear` or a reload of the
   mod. Only when a `/clear` and a reload of the mod both happen can it fall back to off; the
   missing `masked` label shows that.

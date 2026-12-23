@@ -79,7 +79,8 @@ Expected:
 
 ## 4. privacy-mask
 
-In `/config`, add `Jansen Bakkerij` under privacy-mask's names. Run `/mask`, then paste:
+In `/config`, add `Jansen Bakkerij` under privacy-mask's names and turn on **Reduce motion**. Run
+`/mask`, then paste:
 
 ```text
 Summarize this fake record: Jan Jansen of Jansen Bakkerij, jan@example.nl, 06-12345678, (020) 123 4567, IBAN NL91ABNA0417164300, invoice € 1.234,56, address 1234AB 12, API_KEY=sk-test1234567890abcdef, Authorization: Bearer abcdefghijklmnop
@@ -89,6 +90,7 @@ Expected:
 
 - [ ] Bars in your message and in Claude's answer; a `masked` label in the footer.
 - [ ] Asking "what was the email address?" gets the right answer, shown as a bar.
+- [ ] The reply to `/mask` advises to turn on Reduce motion before you record.
 - [ ] `/mask` again: new rows show unmasked.
 - [ ] While on, answers appear block by block instead of streaming, and no real value flashes by
       while Claude writes. Ask for a long answer that repeats the record to see it.
