@@ -27,6 +27,10 @@ const MS_PER_CHARACTER = 5;
 // A text of at least this many lines, most of them code or log, is a paste.
 const MIN_PASTED_LINES = 8;
 const PASTED_SHARE = 0.6;
+// From this many headings or labels, or list items under a line of text, a
+// prompt has a structure of its own.
+const MIN_HEADINGS = 2;
+const MIN_LIST_ITEMS = 3;
 const MAX_QUESTIONS = 3;
 // Keeps one odd question from filling the row; a real question is far shorter.
 const MAX_QUESTION_LENGTH = 300;
@@ -39,10 +43,17 @@ const CLEAR_STEP_MS = 50;
 const ACCENT = "claude";
 const DANGER = "error";
 
-const QUESTIONS_SYSTEM = `You review a prompt someone wants to send to a coding assistant. Find at most three things
-that are missing, unclear or contradict each other and that would change the result. Ask
-each as one short question in the language of the prompt. If nothing important is missing,
-ask nothing. Reply with JSON only: {"questions": ["..."]}`;
+const QUESTIONS_SYSTEM = `You review a prompt someone wants to send to a coding assistant. First decide whether it is ready
+to send as it is. Judge how it is written, not how much detail it gives.
+Ready: whole sentences that follow each other, and one clear goal or a few clearly separate ones.
+It needs no headings or list. Open details are fine: the assistant can look in the project and ask.
+Not ready: a stream of thought. Signs are run-on sentences, a wish that is taken back or doubted in
+the same breath ("maybe", "or not", "not sure"), subjects added as they come up ("oh and", "also"),
+wishes that contradict each other, or no clear picture of what has to be made.
+A ready prompt gets no questions. Otherwise find at most three things that are missing, unclear or
+contradict each other and that would change the result. Ask each as one short question in the
+language of the prompt. If nothing important is missing, ask nothing.
+Reply with JSON only: {"isReady": true or false, "questions": ["..."]}`;
 
 const BRIEF_SYSTEM = `Rewrite the prompt into a brief for a coding assistant, in the language of the prompt.
 Keep every fact, name, path and requirement; add nothing that was not said or answered. Use
@@ -64,6 +75,9 @@ const TEXT_NOT_STARTED = "prompt-shaper could not start.";
 const TEXT_READY = "Brief ready in the prompt box. Edit and send it.";
 const TEXT_TIDY_READY = "Tidied text ready in the prompt box. Edit and send it.";
 const TEXT_FAILED = "Could not shape the prompt; your text is back in the box.";
+const TEXT_CLEAR = "Your prompt is clear already: sent as it is.";
+const TEXT_CLEAR_IN_BOX =
+  "Your prompt is clear already. Press Enter to send it.";
 const TEXT_READING = "◇ prompt-shaper · reading your prompt…";
 const TEXT_WRITING = "◇ prompt-shaper · writing the brief…";
 const TEXT_TIDYING = "◇ prompt-shaper · tidying your text…";
@@ -101,6 +115,8 @@ let runId = 0;
 let activeRun: number | null = null;
 // The caught prompt of the active run.
 let original: string | null = null;
+// Whether that run was asked for with `/shape`: then a clear prompt is shaped too.
+let isAskedFor = false;
 // The text the held row shows when the prompt box refused it.
 let heldText: string | null = null;
 
@@ -170,6 +186,30 @@ const looksPasted = (text: string): boolean => {
   );
 };
 
+const HEADING_LINE = [
+  // `## Task`, `**Task**`, `**Task:** …`.
+  /^\s*#{1,6}\s+\S/,
+  /^\s*\*\*[^*\n]{1,60}\*\*:?(?:\s|$)/,
+  // `Task:` or `Done when: …`: a few words, starting with a capital.
+  /^\s*\p{Lu}[\p{L}\p{N}-]*(?: [\p{L}\p{N}-]+){0,3}:(?:\s|$)/u,
+  // `<task>` on a line of its own.
+  /^\s*<[a-z][\w-]*>\s*$/i,
+];
+
+/** Whether the writer gave the text sections or a list: it needs no shaping. */
+const hasStructure = (text: string): boolean => {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const items = lines.filter((line) => LIST_ITEM.test(line)).length;
+  const headings = lines.filter((line) =>
+    HEADING_LINE.some((pattern) => pattern.test(line)),
+  ).length;
+
+  return (
+    headings >= MIN_HEADINGS ||
+    (items >= MIN_LIST_ITEMS && items < lines.length)
+  );
+};
+
 /** The last part of a path, for the one line of context the model gets. */
 const folderName = (root: string): string => {
   const parts = root.split(/[\\/]+/).filter((part) => part !== "");
@@ -226,6 +266,23 @@ const parseQuestions = (reply: string): string[] => {
   }
 
   return asQuestions(strings);
+};
+
+/** Whether the model's reply calls the prompt ready to send as it is. */
+const isCalledReady = (reply: string): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(
+      reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1),
+    );
+
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as { isReady?: unknown }).isReady === true
+    );
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -499,14 +556,15 @@ const putOriginalBack = async ($: Engine): Promise<void> => {
 
 /**
  * Ends `run` when it is still the active one. The brief (or tidied text) goes
- * to the prompt box; on Cancel the original is sent as entered; on failure and `/clear`
- * (`restore`) the original goes back to the box. Taken synchronously, so a
+ * to the prompt box; on Cancel, and when the prompt is clear already, the
+ * original is sent as entered; on failure and `/clear` (`restore`) the
+ * original goes back to the box. Taken synchronously, so a
  * late reply or a second press finds the run gone.
  */
 const endRun = async (
   $: Engine,
   run: number,
-  outcome: "brief" | "tidy" | "cancel" | "restore" | "failed",
+  outcome: "brief" | "tidy" | "cancel" | "clear" | "restore" | "failed",
   brief = "",
 ): Promise<void> => {
   if (run !== activeRun) {
@@ -526,13 +584,19 @@ const endRun = async (
     return;
   }
 
-  if (outcome === "cancel" && (await sendOriginal($, entered))) {
+  const isSending = outcome === "cancel" || outcome === "clear";
+
+  if (isSending && (await sendOriginal($, entered))) {
+    if (outcome === "clear") {
+      $.ui.toast(TEXT_CLEAR);
+    }
+
     return;
   }
 
   // A brief, or an original whose send was refused, carries the marker:
   // pressing Enter then sends it unchanged instead of shaping it again.
-  const isMarked = isShaped || outcome === "cancel";
+  const isMarked = isShaped || isSending;
 
   if (await fillBox($, text, isMarked)) {
     if (isShaped && activeRun === null) {
@@ -546,6 +610,8 @@ const endRun = async (
       $.ui.toast(TEXT_READY);
     } else if (outcome === "tidy") {
       $.ui.toast(TEXT_TIDY_READY);
+    } else if (outcome === "clear") {
+      $.ui.toast(TEXT_CLEAR_IN_BOX);
     } else if (outcome === "failed") {
       $.ui.toast(TEXT_FAILED);
     }
@@ -648,6 +714,12 @@ const readPrompt = async (
     return;
   }
 
+  if (!isAskedFor && isCalledReady(reply)) {
+    await endRun($, run, "clear");
+
+    return;
+  }
+
   const questions = parseQuestions(reply);
 
   if (questions.length === 0) {
@@ -669,7 +741,8 @@ const readPrompt = async (
 };
 
 /**
- * Starts a run on `text` when none is under way; whether it started. The
+ * Starts a run on `text` when none is under way; whether it started.
+ * `isAsked` is a run started with `/shape`. The
  * step is taken in one synchronous update, so two starts cannot both win.
  * The run's requests go on unawaited.
  */
@@ -677,6 +750,7 @@ const startRun = async (
   $: Engine,
   settings: Settings,
   text: string,
+  isAsked = false,
 ): Promise<boolean> => {
   // The run is taken inside the updater, so no drawing in between finds the
   // step moved but no run behind it.
@@ -697,6 +771,7 @@ const startRun = async (
       claimed = runId;
       activeRun = claimed;
       original = text;
+      isAskedFor = isAsked;
       heldText = null;
       replaced = null;
 
@@ -949,7 +1024,8 @@ export const register: Register = (on, options) => {
       activeRun === null &&
       e.text.trim().length >= settings.minLength &&
       e.text.trim().length <= MAX_LENGTH &&
-      !looksPasted(e.text);
+      !looksPasted(e.text) &&
+      !hasStructure(withoutPasteTags(e.text));
 
     if (!isCandidate) {
       if (isTyped) {
@@ -996,7 +1072,7 @@ export const register: Register = (on, options) => {
       return { text: TEXT_TOO_LONG, isTextDisplayOnly: true };
     }
 
-    const isStarted = await startRun($, settings, text);
+    const isStarted = await startRun($, settings, text, true);
 
     return {
       text: isStarted ? TEXT_STARTED : TEXT_BUSY,

@@ -21,6 +21,8 @@ const QUESTIONS_START =
 const BRIEF_START = "Rewrite the prompt into a brief for a coding assistant";
 const TIDY_START = "Rewrite the text so it reads clearly";
 const TIDY_READY = "Tidied text ready in the prompt box. Edit and send it.";
+const CLEAR = "Your prompt is clear already: sent as it is.";
+const CLEAR_IN_BOX = "Your prompt is clear already. Press Enter to send it.";
 const HINT =
   "Answer in the prompt box and press Enter. Start with >> to send Claude a message instead.";
 const noted = (number: number, total: number) =>
@@ -260,7 +262,7 @@ test("a typed prompt of 400+ characters is held and the row shows", async ($, on
   expect(request?.timeoutMs).toBe(30000);
   expect(request?.system?.startsWith(QUESTIONS_START)).toBe(true);
   expect(request?.system).toContain(
-    'Reply with JSON only: {"questions": ["..."]}',
+    'Reply with JSON only: {"isReady": true or false, "questions": ["..."]}',
   );
   expect(request?.prompt).toBe(`Project folder: project\n\nPrompt:\n${LONG}`);
 });
@@ -1148,9 +1150,87 @@ test("a pasted trace, log or piece of code is sent as it is", async ($, on) => {
   await settle();
   expect(engine.requests).toEqual([]);
 
-  // A list of wishes is no log, also with a semicolon after each.
-  const list = Array.from({ length: 12 }, (_, i) => `- het formulier moet punt ${i} van de klant doen;`).join("\n");
-  expect(await submit($, `Bouw dit:\n${list}`)).toEqual({ drop: DROP });
+});
+
+test("a prompt that has a structure already is sent at once", async ($, on) => {
+  const engine = world(on);
+  const line = "The importer reads the orders file of the shop and saves each order it finds. ";
+  const items = Array.from({ length: 6 }, (_, i) => `the form must do point ${i} of the client`);
+  const shaped = [
+    `## Task\n${line.repeat(3)}\n\n## Done when\n${line.repeat(3)}`,
+    `**Goal**\n${line.repeat(3)}\n**Constraints**\n${line.repeat(3)}`,
+    `Goal: ${line.repeat(3)}\nConstraints: ${line.repeat(3)}`,
+    `<task>\n${line.repeat(3)}\n</task>\n<context>\n${line.repeat(3)}\n</context>`,
+    `${line.repeat(3)}\n${items.map((item) => `- ${item}`).join("\n")}`,
+    `${line.repeat(3)}\n${items.map((item, i) => `${i + 1}. ${item}`).join("\n")}`,
+  ];
+
+  for (const text of shaped) {
+    const pasted = `<pasted_content id="ab12">\n${text}\n</pasted_content id="ab12">`;
+
+    for (const entered of [text, pasted, `Do this:\n\n${pasted}`]) {
+      expect(entered.length).toBeGreaterThan(400);
+      expect((await submit($, entered)).text).toBe(entered);
+    }
+  }
+
+  await settle();
+  expect(engine.requests).toEqual([]);
+
+  // One label, or line breaks alone, is no structure yet.
+  expect(await submit($, `Note: ${line.repeat(3)}\n${line.repeat(3)}`)).toEqual({ drop: DROP });
+});
+
+test("a clear prompt is sent as entered, with no questions and no brief", async ($, on) => {
+  const engine = world(on);
+  // Questions beside the verdict are left out: a clear prompt gets none.
+  engine.replies.push('{"isReady": true, "questions": ["Which one?"]}');
+  const pasted = `<pasted_content id="ab12">\n${LONG}\n</pasted_content id="ab12">`;
+  expect(await catchLong($, pasted)).toEqual({ drop: DROP });
+
+  expect(engine.entered).toEqual([pasted]);
+  expect(engine.requests.length).toBe(1);
+  expect(engine.filled).toEqual([]);
+  expect(engine.toasts).toEqual([CLEAR]);
+  expect(await isRowEmpty($, "terminal")).toBe(true);
+});
+
+test("a clear prompt with an @ mention waits in the box for Enter", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"isReady": true, "questions": []}');
+  const withMention = `${LONG} See @src/Importer.php for the current code.`;
+  await catchLong($, withMention);
+
+  expect(engine.entered).toEqual([]);
+  expect(engine.filled).toEqual([
+    { text: `>> ${withMention}`, mode: "replace" },
+  ]);
+  expect(engine.toasts).toEqual([CLEAR_IN_BOX]);
+});
+
+test("only a plain true counts as clear", async ($, on) => {
+  const engine = world(on);
+
+  for (const verdict of ["false", '"true"', "1", "null"]) {
+    engine.filled.length = 0;
+    engine.replies.push(`{"isReady": ${verdict}, "questions": []}`, BRIEF);
+    await catchLong($);
+    expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
+  }
+
+  expect(engine.entered).toEqual([]);
+});
+
+test("/shape shapes a clear or structured prompt too: it was asked for", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"isReady": true, "questions": []}', BRIEF);
+  const text = "## Task\nBuild it.\n## Done when\nIt works.";
+  await $.command.run({ ...SHAPE, args: text } as never);
+  await settle();
+
+  expect(engine.requests.length).toBe(2);
+  expect(engine.entered).toEqual([]);
+  expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
 });
 
 test(">> after a blank line or space skips shaping too", async ($, on) => {

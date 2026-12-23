@@ -75,7 +75,11 @@ Expected:
 - [ ] After a brief lands, the row offers **Put original back**: the brief in the box is swapped
       for your own text with `>>` in front. Sending any prompt makes the row go away.
 - [ ] Paste a stack trace or log of 10 lines or more: it is sent at once, not held.
-- [ ] Paste a list of about 7,000 characters: the brief still holds the last items of the list.
+- [ ] Paste a loose text of about 7,000 characters, without a list: the brief still holds what is
+      said last.
+- [ ] Type and paste a clear prompt of 400 characters or more, in whole sentences with one goal:
+      no questions and no brief, Claude gets it as entered and the prompt box is empty.
+- [ ] Paste a prompt with headings, labels or a list: it is sent at once, without a row.
 
 ## 4. privacy-mask
 
