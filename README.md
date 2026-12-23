@@ -10,10 +10,10 @@ Each mod is a small plugin that adds a helper or changes what you see while you 
 | `task-bar`       | Progress of Claude's to-do list and subagents                          | 0.1.0   |
 | `fresh-start`    | Hand a long chat over to a fresh one                                   | 0.1.1   |
 | `cache-timer`    | Time left before the prompt cache goes cold                            | 0.1.1   |
-| `prompt-shaper`  | Turn a loose prompt into a clear brief                                 | 0.1.0   |
+| `prompt-shaper`  | Turn a loose prompt into a clear brief                                 | 0.1.5   |
 | `lesson-saver`   | Save a correction as a lasting rule                                    | 0.1.0   |
 | `chat-ledger`    | What this chat used: tools, files, skills                              | 0.1.0   |
-| `privacy-mask`   | Hide personal details on screen while recording                        | 0.1.0   |
+| `privacy-mask`   | Hide personal details on screen while recording                        | 0.2.0   |
 | `replay-theater` | Step through the last turn's file edits (Anthropic sample, Apache 2.0) | 0.1.0   |
 | `mod-switch`     | Turn mods on and off from one panel                                    | 0.1.0   |
 | `ddev-guard`     | Run PHP, Composer and vendor/bin tools inside DDEV                     | 0.1.0   |

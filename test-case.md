@@ -72,6 +72,10 @@ Expected:
       box, with nothing added.
 - [ ] While a question is open, `>> what is 2+2` is sent to Claude at once, without the `>>`.
 - [ ] **Cancel** sends the original to Claude as is.
+- [ ] After a brief lands, the row offers **Put original back**: the brief in the box is swapped
+      for your own text with `>>` in front. Sending any prompt makes the row go away.
+- [ ] Paste a stack trace or log of 10 lines or more: it is sent at once, not held.
+- [ ] Paste a list of about 7,000 characters: the brief still holds the last items of the list.
 
 ## 4. privacy-mask
 
@@ -86,7 +90,12 @@ Expected:
 - [ ] Bars in your message and in Claude's answer; a `masked` label in the footer.
 - [ ] Asking "what was the email address?" gets the right answer, shown as a bar.
 - [ ] `/mask` again: new rows show unmasked.
-- [ ] No lag while answers stream.
+- [ ] While on, answers appear block by block instead of streaming, and no real value flashes by
+      while Claude writes. Ask for a long answer that repeats the record to see it.
+- [ ] Ask Claude to run `echo "jan@example.nl 06-12345678" >&2; exit 3`: the red error text shows
+      bars.
+- [ ] `/mask on` twice: masking stays on. `/mask off` switches it off.
+- [ ] `Passed: 12 tests` and `"key": "SUP-123"` stay readable while on.
 - [ ] Note what still shows unmasked (prompt box while typing, older scrollback).
 
 ## 5. cache-timer
