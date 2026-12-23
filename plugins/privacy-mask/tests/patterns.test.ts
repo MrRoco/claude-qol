@@ -737,8 +737,12 @@ describe("third security review", () => {
   for (const part of ["key=", "monkey=", "key=key='", "--key key=", "key: 'key=\"", "'key':'\"key\":"]) {
     test(`text built to make the search slow is masked, and quickly: ${part}`, () => {
       const text = `${part.repeat(200_000 / part.length)} password=hunter2`;
-      expect(plain(text)).not.toContain("hunter2");
-      expect(quickest(() => plain(text))).toBeLessThan(SLOW_MS);
+      let masked = "";
+      const time = quickest(() => {
+        masked = plain(text);
+      });
+      expect(masked).not.toContain("hunter2");
+      expect(time).toBeLessThan(SLOW_MS);
     });
   }
 

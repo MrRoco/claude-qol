@@ -680,14 +680,15 @@ const escapedEnd = (text: string, at: number, isFirst: boolean): number => {
 /**
  * Where the value that starts at `start` ends, read as a shell reads a word:
  * quoted parts and escaped spaces belong to it. A quote that never closes
- * takes the rest of the line. `outer` is the quote the whole stands in, which
- * ends it: `-d "password=x"`.
+ * takes the rest of the line. `findOuter` gives the quote the whole stands in,
+ * which ends it: `-d "password=x"`. Asked only at a quote, as it takes time.
  */
 const wordEnd = (
   text: string,
   start: number,
-  outer: string | null,
+  findOuter: () => string | null,
 ): number => {
+  let outer: string | null | undefined;
   let i = start;
 
   while (i < text.length) {
@@ -706,6 +707,7 @@ const wordEnd = (
       // `outer` is a guess: an apostrophe earlier on the line fools it. So a
       // value that starts with a quote, or with backslashes and then a quote,
       // is read as quoted when it can be.
+      outer = outer === undefined ? findOuter() : outer;
       const isAtStart = /^\\*$/.test(text.slice(start, i));
 
       if (mark === outer && isLastMark && (!isAtStart || close === -1)) {
@@ -740,7 +742,7 @@ const wordRegions = (text: string, head: RegExp): Region[] | null => {
   for (const found of text.matchAll(head)) {
     const name = found[1] ?? "";
     const start = found.index + found[0].length;
-    const end = wordEnd(text, start, openQuote(text, found.index));
+    const end = wordEnd(text, start, () => openQuote(text, found.index));
     const word = text.slice(start, end);
     const mark = word[0] ?? "";
     const isQuoted =
