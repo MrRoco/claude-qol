@@ -44,9 +44,18 @@ const URL_END = /[\s"'<>]|$/g;
 // be either, so it is masked.
 const WEB_PORT = /^\d{1,5}(?:\/|$)/;
 // One word as a shell reads it: quotes, escapes and all. A quote that is never
-// closed takes the rest of the line.
-const SHELL_WORD =
-  "(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|\\\\[\\s\\S]|[\"'][^\\n]*|[^\\s\"'\\\\])+";
+// closed takes the rest of the line. Escaped quotes may be the quotes of a
+// command inside another: `ssh host "curl -u \\"user:a b\\""`.
+const SHELL_WORD = [
+  // An escaped quote that opens the value and never closes.
+  `(?:(?:[^\\s"'\\\\:]*:)?\\\\+(?:"(?![^\\n]*?\\\\")|'(?![^\\n]*?\\\\'))[^\\n]*|`,
+  "(?:",
+  `\\\\+"[^\\n]*?\\\\"|\\\\+'[^\\n]*?\\\\'|`,
+  `"(?:[^"\\\\]|\\\\[\\s\\S])*"|'[^']*'|`,
+  // Several backslashes: an escape inside a quoted command.
+  `\\\\+[\\s\\S]|["'][^\\n]*|[^\\s"'\\\\]`,
+  ")+)",
+].join("");
 // `mysql -pSecret`: the password is written against the flag.
 const MYSQL = /\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?=[ \t])/g;
 const MYSQL_FLAG = new RegExp(`((?<=\\s)-p)${SHELL_WORD}`, "g");
@@ -582,7 +591,10 @@ const LOOK_BACK = 300;
 
 /** The quote mark that is still open right before `at`, if any. */
 const openQuote = (text: string, at: number): string | null => {
-  const from = Math.max(text.lastIndexOf("\n", at - 1) + 1, at - LOOK_BACK);
+  // Only this stretch is searched for the line's start: on one very long line,
+  // a search back through all of it for every name takes seconds.
+  const near = text.slice(Math.max(0, at - LOOK_BACK), at);
+  const from = at - near.length + near.lastIndexOf("\n") + 1;
   let open: string | null = null;
 
   for (let i = from; i < at; i += 1) {
@@ -614,6 +626,45 @@ const closingQuote = (text: string, at: number): number => {
 };
 
 /**
+ * Where to read on after a backslash. An escaped quote may open a value in a
+ * command that itself stands in quotes: then after the one that closes it.
+ */
+const escapedEnd = (text: string, at: number, isFirst: boolean): number => {
+  let last = at;
+
+  // Several in a row are one escape inside a quoted command.
+  while (text[last + 1] === "\\") {
+    last += 1;
+  }
+
+  const next = text[last + 1] ?? "";
+
+  if (next === "\n") {
+    return last + 1;
+  }
+
+  const mayOpen =
+    (next === '"' || next === "'") &&
+    (isFirst || /[\p{L}\p{N}]/u.test(text[last + 2] ?? ""));
+
+  if (mayOpen) {
+    for (let i = last + 2; i < text.length && text[i] !== "\n"; i += 1) {
+      if (text[i] === "\\" && text[i + 1] === next) {
+        return i + 2;
+      }
+    }
+
+    if (isFirst) {
+      const lineEnd = text.indexOf("\n", last);
+
+      return lineEnd === -1 ? text.length : lineEnd;
+    }
+  }
+
+  return Math.min(last + 2, text.length);
+};
+
+/**
  * Where the value that starts at `start` ends, read as a shell reads a word:
  * quoted parts and escaped spaces belong to it. A quote that never closes
  * takes the rest of the line. `outer` is the quote the whole stands in, which
@@ -635,13 +686,15 @@ const wordEnd = (
     }
 
     if (mark === "\\") {
-      i += text[i + 1] === "\n" ? 1 : 2;
+      i = escapedEnd(text, i, i === start);
     } else if (mark === '"' || mark === "'") {
-      if (mark === outer && isLastMark) {
+      const close = closingQuote(text, i);
+
+      // `outer` is a guess: an apostrophe earlier on the line fools it. So a
+      // value that starts with a quote is read as quoted when it can be.
+      if (mark === outer && isLastMark && (i > start || close === -1)) {
         return i;
       }
-
-      const close = closingQuote(text, i);
 
       if (close === -1) {
         const lineEnd = text.indexOf("\n", i);
@@ -679,7 +732,13 @@ const wordRegions = (text: string, head: RegExp): Region[] | null => {
       closingQuote(text, start) === end - 1;
     const value = isQuoted ? word.slice(1, -1) : word;
 
-    if (isSecretValue(name, value) && (isQuoted || !NO_VALUE.test(value))) {
+    // What follows the value without a space (`&amp;…`, `&& run`) must not make
+    // it look less like a key.
+    const isSecret =
+      isSecretValue(name, value) ||
+      isSecretValue(name, value.split(/["'`&\\]/, 1)[0] ?? "");
+
+    if (isSecret && (isQuoted || !NO_VALUE.test(value))) {
       regions.push({
         start,
         end,

@@ -513,10 +513,30 @@ describe("Dutch notation", () => {
   });
 });
 
-test("long odd inputs are masked quickly", () => {
+/** Each takes well under a second; searched without a limit, about 10 s. */
+const SLOW_MS = 1_500;
+
+/**
+ * How long a call takes: the quickest of up to three tries, so that a busy
+ * moment of the computer is not taken for a slow search.
+ */
+const quickest = (call: () => void): number => {
+  let best = Infinity;
+
+  for (let i = 0; i < 3 && best >= SLOW_MS; i += 1) {
+    const started = Date.now();
+    call();
+    best = Math.min(best, Date.now() - started);
+  }
+
+  return best;
+};
+
+// One test for each, as a test has a time limit of its own.
+describe("long odd inputs are masked quickly", () => {
   const maskText = createMasker(["Piet Jansen"]);
 
-  for (const text of [
+  for (const [i, text] of [
     " ".repeat(200_000),
     "-".repeat(200_000),
     "+ ".repeat(100_000),
@@ -537,6 +557,10 @@ test("long odd inputs are masked quickly", () => {
     "token=".repeat(33_000),
     'token="a'.repeat(25_000),
     `${"'".repeat(1_000)}token=a'`.repeat(200),
+    'token=\\"a'.repeat(20_000),
+    `curl ${'-u \\"'.repeat(40_000)}`,
+    `token=${"\\".repeat(200_000)}`,
+    `mysql -p${"\\".repeat(200_000)}`,
     "x:".repeat(100_000),
     "curl ".repeat(40_000),
     "curl -u a:".repeat(20_000),
@@ -551,10 +575,12 @@ test("long odd inputs are masked quickly", () => {
     "<key>".repeat(40_000),
     "token: key: ".repeat(18_000),
     "00-".repeat(60_000),
-  ]) {
-    const started = Date.now();
-    maskText(text);
-    expect(Date.now() - started).toBeLessThan(1_500);
+    // One long line with many names, as in minified code.
+    "--key key=".repeat(20_000),
+  ].entries()) {
+    test(`${i + 1}: ${JSON.stringify(text.slice(0, 20))}`, () => {
+      expect(quickest(() => maskText(text))).toBeLessThan(SLOW_MS);
+    });
   }
 });
 
@@ -708,16 +734,15 @@ describe("third security review", () => {
     );
   });
 
-  test("text built to make the search slow is masked whole, and quickly", () => {
-    for (const part of ["key=", "monkey=", "key=key='", "--key key=", "key: 'key=\"", "'key':'\"key\":"]) {
+  for (const part of ["key=", "monkey=", "key=key='", "--key key=", "key: 'key=\"", "'key':'\"key\":"]) {
+    test(`text built to make the search slow is masked, and quickly: ${part}`, () => {
       const text = `${part.repeat(200_000 / part.length)} password=hunter2`;
-      const started = Date.now();
       expect(plain(text)).not.toContain("hunter2");
-      // Generous, for a busy computer: searched without a limit it took 10 s.
-      expect(Date.now() - started).toBeLessThan(1_500);
-    }
+      expect(quickest(() => plain(text))).toBeLessThan(SLOW_MS);
+    });
+  }
 
-    // Ordinary long text stays far below that limit.
+  test("ordinary long text is not masked whole", () => {
     const code = "<a key=x href=y>monkey = 1; tokens: 5</a>\n".repeat(5_000);
     expect(plain(code)).toBe(code);
   });
@@ -848,5 +873,27 @@ test("a value is masked to its end, however it is quoted", () => {
     ['PASSWORD="hunter2" NAME="x"', `PASSWORD="${BAR}" NAME="x"`],
   ] as const) {
     expect(plain(text)).toBe(expected);
+  }
+});
+
+test("quotes inside quotes and stray apostrophes hide no less", () => {
+  for (const text of [
+    "don't set DB_PASSWORD='!a hunter2' here",
+    "don't set DB_PASSWORD=' hunter2' here",
+    'say "x DB_PASSWORD="- hunter2" y',
+    "key=hunter2abcd&amp;x=1",
+    "KEY=hunter2abcd&& run",
+    `"https://x.nl/${"a".repeat(320)}?key=hunter2abcd" and more`,
+    'ssh h "curl -u \\"app:my hunter2\\" https://x.nl"',
+    'ssh h "mysql -p\\"my hunter2\\" shop"',
+    'ssh h "DB_PASSWORD=\\"my hunter2\\" run"',
+    'ssh h "tool --password \\"my hunter2\\" run"',
+    'ssh h "tool --password my\\\\ hunter2 run"',
+    'ssh h "mysql -pmy\\\\ hunter2 shop"',
+    'ssh h "tool --password=\\" hunter2 cut off',
+    'ssh h "mysql -p\\" hunter2 cut off',
+    'ssh h "curl -u app:\\" hunter2 cut off',
+  ]) {
+    expect(plain(text)).not.toContain("hunter2");
   }
 });
