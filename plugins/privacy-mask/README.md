@@ -46,7 +46,8 @@ claude plugin install privacy-mask@qol
 - Secrets by their name: the value of `NAME=value`, `"name": "value"`, `'name' => 'value'`,
   `define('NAME', 'value')`, `--name value`, `<name>value</name>` or a YAML line `name: value`,
   where the name says it is a password, token, secret, credential, `wachtwoord` or a key of
-  something (`api_key`, `stripeKey`). Inside a sentence, a Markdown label or a table, a value
+  something (`api_key`, `stripeKey`). After a less clear name (`KEY`, `tokens`, `token_name`)
+  only a value that looks like a key is hidden. Inside a sentence, a Markdown label or a table, a value
   after `password:` is hidden too, and one after `token:` when it looks like a token. In tool calls,
   a field with such a name is hidden whole.
 - The names from your list

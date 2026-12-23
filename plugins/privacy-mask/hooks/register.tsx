@@ -8,7 +8,7 @@ import type {
 } from "claude-code";
 
 import { holdText } from "./hold";
-import { BAR, createMasker, isSecretName } from "./patterns";
+import { BAR, createMasker, isSecretValue } from "./patterns";
 import type { Masker } from "./patterns";
 import type { ModeLabel } from "../types";
 
@@ -67,7 +67,7 @@ const maskValue = (
   key = "",
 ): unknown => {
   if (typeof value === "string") {
-    return value !== "" && isSecretName(key) ? BAR : maskText(value);
+    return isSecretValue(key, value) ? BAR : maskText(value);
   }
 
   if (value === null || typeof value !== "object") {

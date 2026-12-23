@@ -529,9 +529,89 @@ test("long odd inputs are masked quickly", () => {
     "-----BEGIN PRIVATE KEY-----\n".repeat(5_000),
     "password: ".repeat(20_000),
     "| password ".repeat(20_000),
+    'password: "a" '.repeat(14_000),
+    'token: "'.repeat(25_000),
+    "mysql://a:".repeat(20_000),
+    "00-".repeat(60_000),
   ]) {
     const started = Date.now();
     maskText(text);
     expect(Date.now() - started).toBeLessThan(400);
   }
+});
+
+describe("security review", () => {
+  test("a name that may mark a secret is masked when its value looks like one", () => {
+    for (const name of ["KEY", "TOKENS", "mykey", "encryptionkey", "token_name", "public_key", "tokenvalue"]) {
+      expect(plain(`${name}=abcd1234efgh`)).toBe(`${name}=${BAR}`);
+    }
+
+    expect(plain('"key": "abcd1234efgh5678"')).toBe(`"key": "${BAR}"`);
+
+    // These say so clearly: any value goes.
+    for (const name of ["passcode", "PASSCODE", "sshpass", "rootpass", "authkey", "secretvalue", "PASSWORD2"]) {
+      expect(plain(`${name}=hunter`)).toBe(`${name}=${BAR}`);
+      expect(isSecretName(name)).toBe(true);
+    }
+
+    for (const text of [
+      "PASSWORD_LENGTH=12",
+      "monkey = abcd1234efgh",
+      "keywords: seo2026tips",
+      "compass=north",
+      "bypass=yes",
+      '"key": "SUPPORT-12345"',
+      "max_tokens=20480000",
+      "<li key={item2.identifier}>",
+    ]) {
+      expect(plain(text)).toBe(text);
+    }
+  });
+
+  test("a phone number or BSN after a slash or dash is masked", () => {
+    for (const [text, expected] of [
+      ["tel/0612345678", `tel/${BAR}`],
+      ["06-12345678/06-87654321", `${BAR}/${BAR}`],
+      ["0612345678/0687654321", `${BAR}/${BAR}`],
+      ["+31612345678/0687654321", `${BAR}/${BAR}`],
+      ["Tel.-0612345678", `Tel.-${BAR}`],
+      ["x-0031612345678", `x-${BAR}`],
+      ["BSN-123456782", `BSN-${BAR}`],
+      ["0612345678nl", `${BAR}nl`],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+
+    // A UUID nearby does not hide the number from the rule.
+    const uuid = "6ba7b810-0000-1000-8000-00805f9b34fb";
+    expect(plain(`${uuid} 0612345678 ${uuid}`)).toBe(`${uuid} ${BAR} ${uuid}`);
+
+    for (const text of ["2026-01-02 1030", "2026/01/02 10.30.45", "log-01-02-2026 10"]) {
+      expect(plain(text)).toBe(text);
+    }
+  });
+
+  test("a quoted value after a label is masked up to its closing quote", () => {
+    for (const [text, expected] of [
+      ['x, password: "two words here" ok', `x, password: "${BAR}" ok`],
+      ["- **Password:** `two words` ok", `- **Password:** \`${BAR}\` ok`],
+      ['(password: "a b").', `(password: "${BAR}").`],
+      ["x, password: 'two words' ok", `x, password: '${BAR}' ok`],
+      // Never closed: the rest of the line may all be the value.
+      ['x, password: "not closed\nnext', `x, password: "${BAR}\nnext`],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
+
+  test("a URL password that holds an @ or a slash is masked whole", () => {
+    for (const [text, expected] of [
+      ["mysql://app:p@ss@localhost/db", `mysql://app:${BAR}@localhost/db`],
+      ["https://u:a@b@c@host.nl/x", `https://u:${BAR}@host.nl/x`],
+      ["postgres://app:p/ss@db/x", `postgres://app:${BAR}@db/x`],
+      ["http://localhost:8080/@scope/pkg", "http://localhost:8080/@scope/pkg"],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
 });

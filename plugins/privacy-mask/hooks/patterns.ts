@@ -37,9 +37,10 @@ const KEY_BLOCK =
 const KEY_LINE =
   /^([ \t]{0,40}(?:\d{1,6}[:→|\t-])?[ \t+-]{0,8})(?=[^\n]{0,80}[a-z])(?=[^\n]{0,80}[A-Z])[A-Za-z0-9+/]{60,}={0,2}$/gm;
 
-// `scheme://user:password@host`: only the password goes.
+// `scheme://user:password@host`: only the password goes, up to the last `@`
+// before the path. One with a slash in it too, unless it starts as a port.
 const URL_PASSWORD =
-  /(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/"'<>]{0,64}:)[^\s@/"'<>]+(?=@)/gi;
+  /(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/"'<>]{0,64}:)(?:[^\s/"'<>]{1,200}(?=@)|(?!\d{1,5}[/?#])[^\s"'<>]{1,200}?(?=@))/gi;
 // `mysql -pSecret`: the password is written against the flag.
 const MYSQL_PASSWORD =
   /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)[ \t][^\n|;&]{0,200}?(?<=[ \t])-p)("[^"\n]*"|'[^'\n]*'|[^\s"'|;&]+)/g;
@@ -51,6 +52,7 @@ const SECRET_WORD =
   "(?:key|token|secret|pass|pwd|credential|wachtwoord)";
 // The parts of a name around the secret word are bounded: unbounded, a long
 // run such as `keykeykey…` makes the engine retry every split (quadratic).
+const SECRET_STEM = new RegExp(SECRET_WORD);
 const NAME_PART = "[\\w.-]{0,64}";
 const NAME = `${NAME_PART}${SECRET_WORD}${NAME_PART}`;
 const QUOTED_NAME = `[^"'\\\\\\n]{0,64}${SECRET_WORD}[^"'\\\\\\n]{0,64}`;
@@ -101,7 +103,7 @@ const YAML_SECRET = new RegExp(
 // `…, password: value` inside a line, also as a Markdown label
 // (`**Password:** value`). Closing marks after the value are kept.
 const LABELLED_SECRET = new RegExp(
-  `((?<![\\w.-])(${NAME})[*_]{0,2}:[*_]{0,2}[ \\t]{1,8}["'\`]?)([^\\s"'\`█]+)`,
+  `((?<![\\w.-])(${NAME})[*_]{0,2}:[*_]{0,2}[ \\t]{1,8})(?:(["'\`])((?:(?!\\3)[^\\n])*)|([^\\s"'\`█]+))`,
   "gi",
 );
 // `| Password | value |`
@@ -111,8 +113,12 @@ const TABLE_SECRET = new RegExp(
 );
 const CLOSING_MARKS = /[,;:.)\]}*_]+$/;
 // In prose a password is always one; `token: …` only when the value looks it.
-const PASSWORD_NAME = /(?:passw(?:or)?d|passphrase|wachtwoord|pwd)$/i;
+const PASSWORD_NAME = /(?:passw(?:or)?d|passphrase|passcode|wachtwoord|pwd)$/i;
 const LOOKS_SECRET = /^(?=.*\d).{8,}$/;
+// For a name that only may mark a secret: one run of letters and digits, and
+// no ticket number such as `SUPPORT-123`.
+const LOOKS_RANDOM =
+  /^(?![A-Z]{2,10}-\d+$)(?=.*\d)(?=.*[A-Za-z])[\w.+/=~-]{8,}[;,]?$/;
 const XML_SECRET = new RegExp(
   `(<(${NAME})(?:\\s[^<>\\n]{0,200})?>)([^<\\n]+)(?=</)`,
   "gi",
@@ -123,9 +129,12 @@ const NO_VALUE =
 
 // The parts of a name: `dbPassword`, `API_KEY` and `x-api-key` each split.
 const NAME_WORDS = /[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+/g;
-// Also as the end of a word, for names written as one: `dbpassword`.
+// Anywhere in a word, for names written as one: `dbpassword`, `secretvalue`.
 const SECRET_NAME_WORD =
-  /(?:password|passwords|passwd|passphrase|wachtwoord|secret|secrets|token|pwd|credential|credentials|apikey|secretkey|accesskey|privatekey)$|^(?:db|user|smtp|mysql|ftp|mail)?pass$/;
+  /password|passwd|passphrase|passcode|wachtwoord|secret|pwd|credential|apikey|token$|(?:key|pass)$/;
+// Words that hold `key`, `token` or `pass` and have nothing to do with one.
+const HARMLESS_WORD =
+  /^(?:monkey|donkey|turkey|hockey|jockey|whiskey|hotkey|keyword|keywords|keyboard|keyboards|keyframe|keyframes|compass|bypass|trespass|passed|passes|passing|passive|passage|passenger|passengers)$/;
 // `key` alone, or one of these, names a place in data or code, not a secret.
 const PLAIN_KEYS = new Set([
   "primary",
@@ -195,24 +204,31 @@ const STREET_POSTCODE =
 // Nine digits, with spaces or dots between groups, or dashes in the usual
 // places; checked with the 11-check.
 const BSN_CANDIDATE = new RegExp(
-  `(?<![\\d.,-])(?:\\d(?:(?:${SPACE}|\\.)?\\d){8}|\\d{4}-\\d{2}-\\d{3}|\\d{3}-\\d{3}-\\d{3})(?!(?:${SPACE}|[.,-])?\\d)`,
+  `(?<![\\d.,]|\\d-)(?:\\d(?:(?:${SPACE}|\\.)?\\d){8}|\\d{4}-\\d{2}-\\d{3}|\\d{3}-\\d{3}-\\d{3})(?!(?:${SPACE}|[.,-])?\\d)`,
   "g",
 );
 
 // Between two digits of a phone number: a space, a mark, or both.
 const PHONE_GAP = `(?:${SPACE}?[-./\\u2010-\\u2013]${SPACE}?|${SPACE})?`;
-// `+31 6 …` and the `0031 6 …` dialling form.
+// Not in the middle of a longer number or of a commit hash.
+const PHONE_END = "(?!\\d|[0-9a-fA-F]{6})";
+// `+31 6 …` and the `0031 6 …` dialling form; a slash starts the next number.
 const PHONE_INTERNATIONAL = new RegExp(
-  `(?<![\\w+-])(?:\\+|00)\\d{1,3}(?:${PHONE_GAP}\\(?\\d\\)?){7,13}(?!\\w)`,
+  `(?<![\\w+])(?:\\+|00)\\d{1,3}(?:(?!/)${PHONE_GAP}\\(?\\d\\)?){7,13}${PHONE_END}`,
   "g",
 );
 // `06-12345678`, `06 - 12345678`, `020 123 4567` and `(020) 123 4567`.
 const PHONE_DUTCH = new RegExp(
-  `(?<![\\w+.,(/-])\\(?0(?:${PHONE_GAP}\\)?${PHONE_GAP}\\d){9}(?!\\w)`,
+  `(?<![\\w+.,(])\\(?0(?:${PHONE_GAP}\\)?${PHONE_GAP}\\d){9}${PHONE_END}`,
   "g",
 );
 // `01-02-2026 10:30` has ten digits too.
 const DATE_START = /^\d{1,2}([-./ ])\d{1,2}\1(?:19|20)\d{2}(?!\d)/;
+// `01-02 1030` with the year before it.
+const YEAR_BEFORE = /(?:19|20)\d{2}[-./]$/;
+const UUID =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const UUID_LENGTH = 36;
 const MIN_PHONE_DIGITS = 9;
 
 const AMOUNT =
@@ -296,32 +312,76 @@ const maskIbans = (text: string): string => {
     .replace(IBAN_GROUPED, maskValid);
 };
 
-const maskPhones = (text: string): string => {
-  const keepShort = (match: string): string =>
-    digitsOf(match).length >= MIN_PHONE_DIGITS && !DATE_START.test(match)
-      ? BAR
-      : match;
+/** Whether a match is a part of a UUID, rather than standing near one. */
+const isInUuid = (match: string, offset: number, whole: string): boolean => {
+  const from = Math.max(0, offset - UUID_LENGTH);
+  const start = offset - from;
+  const end = start + match.length;
+  const around = whole.slice(from, offset + match.length + UUID_LENGTH);
 
-  return text
-    .replace(PHONE_INTERNATIONAL, keepShort)
-    .replace(PHONE_DUTCH, keepShort);
+  return [...around.matchAll(UUID)].some(
+    ({ index }) => index < end && index + UUID_LENGTH > start,
+  );
 };
 
-/** Whether a field name says its value is a secret (`password`, `api_key`). */
-export const isSecretName = (name: string): boolean => {
+const maskPhones = (text: string): string => {
+  const maskPhone = (match: string, offset: number, whole: string): string => {
+    const isDate =
+      DATE_START.test(match) ||
+      (/^\d{2}[-./]\d{2}(?!\d)/.test(match) &&
+        YEAR_BEFORE.test(whole.slice(Math.max(0, offset - 5), offset)));
+
+    return digitsOf(match).length < MIN_PHONE_DIGITS ||
+      isDate ||
+      isInUuid(match, offset, whole)
+      ? match
+      : BAR;
+  };
+
+  return text
+    .replace(PHONE_INTERNATIONAL, maskPhone)
+    .replace(PHONE_DUTCH, maskPhone);
+};
+
+/**
+ * What a name says of its value: a secret, maybe one (`key`, `tokens`,
+ * `token_name`: then the value decides), or nothing of the kind.
+ */
+const secrecyOf = (name: string): "secret" | "maybe" | "none" => {
   const words = (name.match(NAME_WORDS) ?? []).map((word) =>
     word.toLowerCase(),
   );
-  const last = words[words.length - 1];
+  const last = words[words.length - 1] ?? "";
 
-  if (last === undefined || ABOUT_SECRET.has(last)) {
-    return false;
+  if (
+    !words.some(
+      (word) => SECRET_STEM.test(word) && !HARMLESS_WORD.test(word),
+    )
+  ) {
+    return "none";
   }
 
-  return words.some((word, index) =>
+  const isNamed = words.some((word, index) =>
     word === "key" || word === "keys"
       ? index > 0 && !PLAIN_KEYS.has(words[index - 1] ?? "")
-      : SECRET_NAME_WORD.test(word),
+      : SECRET_NAME_WORD.test(word) && !HARMLESS_WORD.test(word),
+  );
+
+  return isNamed && !ABOUT_SECRET.has(last) ? "secret" : "maybe";
+};
+
+/** Whether a field name says its value is a secret (`password`, `api_key`). */
+export const isSecretName = (name: string): boolean =>
+  secrecyOf(name) === "secret";
+
+/** Whether a value is a secret, going by its field's name and its own look. */
+export const isSecretValue = (name: string, value: string): boolean => {
+  const secrecy = secrecyOf(name);
+
+  return (
+    value !== "" &&
+    (secrecy === "secret" ||
+      (secrecy === "maybe" && LOOKS_RANDOM.test(value)))
   );
 };
 
@@ -339,7 +399,7 @@ const maskValueOf = (
 ): string => {
   const value = doubleQuoted ?? singleQuoted ?? bare ?? "";
 
-  if (value === "" || !isSecretName(name)) {
+  if (!isSecretValue(name, value)) {
     return match;
   }
   if (doubleQuoted !== undefined) {
@@ -364,8 +424,16 @@ const maskQuotedName = (
 ): string =>
   maskValueOf(match, head, name, doubleQuoted, singleQuoted, bare);
 
-/** Masks a value that stands after its name in prose or in a table. */
-const maskLabelled = (
+/** Whether a value after its name in prose or in a table is a secret. */
+const isLabelledSecret = (name: string, value: string): boolean =>
+  /[\p{L}\p{N}]/u.test(value) &&
+  !NO_VALUE.test(value) &&
+  (PASSWORD_NAME.test(name)
+    ? isSecretName(name)
+    : isSecretValue(name, value) && LOOKS_SECRET.test(value));
+
+/** Masks such a value, keeping the marks that close the sentence after it. */
+const maskBare = (
   match: string,
   head: string,
   name: string,
@@ -373,37 +441,55 @@ const maskLabelled = (
 ): string => {
   const marks = CLOSING_MARKS.exec(found)?.[0] ?? "";
   const value = found.slice(0, found.length - marks.length);
-  const isSecret =
-    isSecretName(name) &&
-    /[\p{L}\p{N}]/u.test(value) &&
-    !NO_VALUE.test(value) &&
-    (PASSWORD_NAME.test(name) || LOOKS_SECRET.test(value));
 
-  return isSecret ? `${head}${BAR}${marks}` : match;
+  return isLabelledSecret(name, value) ? `${head}${BAR}${marks}` : match;
+};
+
+/**
+ * The same for one that may stand in quotes: `quoted` runs to the closing
+ * quote or, when there is none, to the end of the line.
+ */
+const maskLabelled = (
+  match: string,
+  head: string,
+  name: string,
+  quote: string | undefined,
+  quoted: string | undefined,
+  bare: string | undefined,
+): string => {
+  if (quote === undefined || quoted === undefined) {
+    return maskBare(match, head, name, bare ?? "");
+  }
+
+  return isLabelledSecret(name, quoted) ? `${head}${quote}${BAR}` : match;
 };
 
 const keepHead = (_match: string, head: string): string => `${head}${BAR}`;
 
-const maskSecrets = (text: string): string =>
+/** The secrets that stand after a name, one syntax at a time. */
+const maskNamedSecrets = (text: string): string =>
   text
     .replace(KEY_BLOCK, BAR)
     .replace(KEY_LINE, keepHead)
     // Before the quoted names: `'password' => env('DB_PASSWORD', 'x')`.
     .replace(CALL_SECRET, maskQuotedName)
     .replace(QUOTED_NAME_SECRET, maskQuotedName)
-    .replace(ESCAPED_JSON_SECRET, (match, head: string, name: string) =>
-      isSecretName(name) ? `${head}${BAR}` : match,
+    .replace(ESCAPED_JSON_SECRET, (match, head: string, name: string, value: string) =>
+      isSecretValue(name, value) ? `${head}${BAR}` : match,
     )
     .replace(INLINE_SECRET, (match, head, name, double, single) =>
       maskValueOf(match, head, name, double, single, undefined),
     )
-    .replace(YAML_SECRET, maskValueOf)
+    .replace(YAML_SECRET, maskValueOf);
+
+const maskSecrets = (text: string): string =>
+  maskNamedSecrets(text)
     .replace(LABELLED_SECRET, maskLabelled)
-    .replace(TABLE_SECRET, maskLabelled)
+    .replace(TABLE_SECRET, maskBare)
     .replace(ASSIGNED_SECRET, maskValueOf)
     .replace(FLAG_SECRET, maskValueOf)
-    .replace(XML_SECRET, (match, head: string, name: string) =>
-      isSecretName(name) ? `${head}${BAR}` : match,
+    .replace(XML_SECRET, (match, head: string, name: string, value: string) =>
+      isSecretValue(name, value) ? `${head}${BAR}` : match,
     )
     .replace(MYSQL_PASSWORD, keepHead)
     .replace(CURL_USER, keepHead)
