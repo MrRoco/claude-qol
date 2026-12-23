@@ -110,7 +110,7 @@ const LABELLED_SECRET = new RegExp(
 );
 // `| Password | value |`
 const TABLE_SECRET = new RegExp(
-  `((?<=\\|[ \\t*_\`]{0,40})(${NAME})[ \\t*_\`]{0,8}\\|[ \\t]{0,40})([^|\\s][^|\\n]{0,400}?)(?=[ \\t]{0,40}\\|)`,
+  `((?<=\\|[ \\t*_\`"']{0,40})(${NAME})[ \\t*_\`"']{0,8}\\|[ \\t]{0,40})([^|\\s][^|\\n]{0,400}?)(?=[ \\t]{0,40}\\|)`,
   "gi",
 );
 const CLOSING_MARKS = /[,;:.)\]}*_]+$/;
@@ -465,76 +465,94 @@ const maskLabelled = (
   return isLabelledSecret(name, quoted) ? `${head}${quote}${BAR}` : match;
 };
 
-const keepHead = (_match: string, head: string): string => `${head}${BAR}`;
-
 type MaskMatch = (match: string, ...groups: string[]) => string;
 
-// How much text the searches inside values may read again, per character of the
-// whole text and at least. Ordinary text stays far below it.
-const RESCANS_PER_CHARACTER = 2;
-const MIN_RESCANS = 100_000;
+/** A stretch of the text and what is drawn in its place. */
+type Region = { start: number; end: number; shown: string };
+
+// How much of the text the values found for one pattern may cover, counted
+// double where they overlap. Ordinary text stays far below it.
+const COVER_PER_CHARACTER = 2;
+const MIN_COVER = 100_000;
 
 /**
- * Like `replace`, for a pattern whose first group is all before the value.
- * When `mask` leaves a match as it is, its value is searched too, as
- * `key: "password: x"` holds another one. A quoted value is searched by
- * itself, so its closing quote is never taken for an opening one.
+ * The values to mask for a pattern whose first group is all before the value.
  *
- * Text nested so deeply that this gets slow is masked whole.
+ * The search goes on right after that head, never after the value: a value
+ * may hold another name (`key: "password: x"`), and in a line with several
+ * quotes there is no telling which one opens. So every name gets its turn,
+ * and values may overlap. Null when that takes too long: the text is built
+ * to be slow, and is then masked whole.
  */
-const replaceNamed = (
+const secretRegions = (
   text: string,
   pattern: RegExp,
   mask: MaskMatch,
-): string => {
-  let rescans = Math.max(MIN_RESCANS, text.length * RESCANS_PER_CHARACTER);
+): Region[] | null => {
+  const regions: Region[] = [];
+  let cover = Math.max(MIN_COVER, text.length * COVER_PER_CHARACTER);
+  pattern.lastIndex = 0;
 
-  const search = (part: string): string => {
-    let result = "";
-    let from = 0;
-    pattern.lastIndex = 0;
+  for (
+    let found = pattern.exec(text);
+    found !== null;
+    found = pattern.exec(text)
+  ) {
+    const [match, ...groups] = found;
+    const headLength = Math.max(1, groups[0]?.length ?? 0);
+    const start = found.index + headLength;
+    const masked = mask(match, ...groups);
 
-    for (
-      let found = pattern.exec(part);
-      found !== null && rescans > 0;
-      found = pattern.exec(part)
-    ) {
-      const [match, ...groups] = found;
-      const masked = mask(match, ...groups);
-      const end = found.index + match.length;
-
-      if (masked !== match) {
-        result += part.slice(from, found.index) + masked;
-        from = end;
-        continue;
-      }
-
-      const headEnd = found.index + Math.max(1, groups[0]?.length ?? 0);
-      const value = part.slice(headEnd, end);
-      rescans -= value.length;
-
-      if (/^["'`]/.test(value)) {
-        result += part.slice(from, headEnd) + search(value);
-        from = end;
-        // The search inside used the same pattern.
-        pattern.lastIndex = end;
-      } else {
-        pattern.lastIndex = headEnd;
-      }
+    if (masked !== match) {
+      regions.push({
+        start,
+        end: found.index + match.length,
+        shown: masked.slice(headLength),
+      });
     }
 
-    return result + part.slice(from);
-  };
+    cover -= match.length - headLength;
 
-  const result = search(text);
+    if (cover < 0) {
+      return null;
+    }
 
-  return rescans > 0 ? result : BAR;
+    pattern.lastIndex = start;
+  }
+
+  return regions;
+};
+
+/** Draws the regions; those that overlap become one, hiding all they cover. */
+const drawRegions = (text: string, regions: Region[]): string => {
+  const sorted = [...regions].sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: Region[] = [];
+
+  for (const region of sorted) {
+    const last = merged[merged.length - 1];
+
+    if (last === undefined || region.start >= last.end) {
+      merged.push({ ...region });
+    } else if (region.end > last.end) {
+      last.end = region.end;
+      last.shown = BAR;
+    }
+  }
+
+  let result = "";
+  let from = 0;
+
+  for (const { start, end, shown } of merged) {
+    result += text.slice(from, start) + shown;
+    from = end;
+  }
+
+  return result + text.slice(from);
 };
 
 const maskPlainValue: MaskMatch = (match, head = "", name = "", value = "") =>
   isSecretValue(name, value) ? `${head}${BAR}` : match;
 
-// In this order: `'password' => env('DB_PASSWORD', 'x')` needs the call first.
 const NAMED_SECRETS: readonly (readonly [RegExp, MaskMatch])[] = [
   [CALL_SECRET, maskQuotedName as MaskMatch],
   [QUOTED_NAME_SECRET, maskQuotedName as MaskMatch],
@@ -549,14 +567,13 @@ const NAMED_SECRETS: readonly (readonly [RegExp, MaskMatch])[] = [
 ];
 
 /**
- * Masks the password in `scheme://user:password@host`, up to the last `@` of
- * the URL: one inside the password may stand there unescaped, as may a slash.
+ * The passwords in `scheme://user:password@host`, up to the last `@` of the
+ * URL: one inside the password may stand there unescaped, as may a slash.
  * That can hide a part of the host or path too, never show a part of the
  * password. Read by hand, as one pattern for this gets slow on long text.
  */
-const maskUrlPasswords = (text: string): string => {
-  let result = "";
-  let from = 0;
+const urlRegions = (text: string): Region[] => {
+  const regions: Region[] = [];
   let end = -1;
   let lastAt = -1;
   URL_USER.lastIndex = 0;
@@ -580,33 +597,66 @@ const maskUrlPasswords = (text: string): string => {
       WEB_PORT.test(text.slice(start, Math.min(end, start + 6)));
 
     if (lastAt > start && !isPort) {
-      result += text.slice(from, start) + BAR;
-      from = lastAt;
+      regions.push({ start, end: lastAt, shown: BAR });
       URL_USER.lastIndex = lastAt;
     }
   }
 
-  return result + text.slice(from);
+  return regions;
 };
 
-const maskSecrets = (text: string): string => {
-  const named = NAMED_SECRETS.reduce(
-    (masked, [pattern, mask]) => replaceNamed(masked, pattern, mask),
-    text.replace(KEY_BLOCK, BAR).replace(KEY_LINE, keepHead),
-  );
+// Secrets known by their own form, with no name needed.
+const FORMS: readonly RegExp[] = [
+  KEY_BLOCK,
+  SECRET_PREFIX,
+  NPM_TOKEN,
+  SENDGRID_KEY,
+  AWS_KEY,
+  GOOGLE_KEY,
+  JWT,
+];
+// The same, where the first group stands before the secret and stays.
+const FORMS_WITH_HEAD: readonly RegExp[] = [
+  KEY_LINE,
+  MYSQL_PASSWORD,
+  CURL_USER,
+  SLACK_WEBHOOK,
+  BEARER,
+  AUTH_HEADER,
+];
 
-  return maskUrlPasswords(
-    named.replace(MYSQL_PASSWORD, keepHead).replace(CURL_USER, keepHead),
-  )
-    .replace(SLACK_WEBHOOK, keepHead)
-    .replace(SECRET_PREFIX, BAR)
-    .replace(NPM_TOKEN, BAR)
-    .replace(SENDGRID_KEY, BAR)
-    .replace(AWS_KEY, BAR)
-    .replace(GOOGLE_KEY, BAR)
-    .replace(BEARER, keepHead)
-    .replace(AUTH_HEADER, keepHead)
-    .replace(JWT, BAR);
+const formRegions = (text: string, pattern: RegExp, hasHead: boolean): Region[] =>
+  [...text.matchAll(pattern)].map((found) => ({
+    start: found.index + (hasHead ? (found[1]?.length ?? 0) : 0),
+    end: found.index + found[0].length,
+    shown: BAR,
+  }));
+
+/**
+ * Masks all secrets. Every rule reads the text as it is, never the result of
+ * another: a bar over `Bearer` must not hide what makes the next word a token.
+ */
+const maskSecrets = (text: string): string => {
+  const regions = [
+    ...FORMS.flatMap((pattern) => formRegions(text, pattern, false)),
+    ...FORMS_WITH_HEAD.flatMap((pattern) => formRegions(text, pattern, true)),
+    ...urlRegions(text),
+  ];
+
+  for (const [pattern, mask] of NAMED_SECRETS) {
+    const found = secretRegions(text, pattern, mask);
+
+    if (found === null) {
+      return BAR;
+    }
+
+    // One by one: a spread of a very long list overflows the stack.
+    for (const region of found) {
+      regions.push(region);
+    }
+  }
+
+  return drawRegions(text, regions);
 };
 
 const escapeRegExp = (text: string): string =>

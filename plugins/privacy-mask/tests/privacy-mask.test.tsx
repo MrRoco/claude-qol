@@ -685,3 +685,56 @@ test("the status line is masked while on", OPTIONS, async ($, on) => {
   expect(await draw(props.text)).toBe(`main · ${MASKED}`);
   expect(await draw(null)).toBeNull();
 });
+
+test("a failed call's row is the mod's own, with its error once", OPTIONS, async ($, on) => {
+  const seen = world(on);
+  await startSession($);
+  const props = {
+    ...PROPS.ToolUse,
+    tool: "Bash",
+    input: { command: `cat ${SAMPLE}` },
+    isErrored: true,
+    output: `Error: Exit code 3 ${SAMPLE}`,
+  };
+  const texts = async (surface: "terminal" | "desktop", id: string) => {
+    const ui = await $.ui.mount({
+      plugin: "privacy-mask",
+      surface,
+      component: "ToolUse",
+      props: { ...props, tool_use_id: id },
+    });
+    const found = (await ui.findAll({ type: "Text" })).map(({ text }) => text);
+    await ui.unmount();
+
+    return found;
+  };
+
+  for (const surface of SURFACES) {
+    await $.command.run(maskWith("off"));
+    expect(await drawn($, seen, surface, "ToolUse", props)).toEqual(props);
+
+    await $.command.run(maskWith("on"));
+    // On its own: the ToolResult row below it draws the error.
+    expect(await texts(surface, "alone")).toEqual([`Bash(cat ${MASKED})`]);
+
+    // In a group the mod unfolded there is no such row.
+    await drawn($, seen, surface, "ToolGroup", {
+      ...PROPS.ToolGroup,
+      calls: [
+        {
+          tool_use_id: "grouped",
+          tool: "Bash",
+          input: props.input,
+          isRunning: false,
+          isErrored: true,
+          isInterrupted: false,
+          output: props.output,
+        },
+      ],
+    });
+    expect(await texts(surface, "grouped")).toEqual([
+      `Bash(cat ${MASKED})`,
+      `Error: Exit code 3 ${MASKED}`,
+    ]);
+  }
+});

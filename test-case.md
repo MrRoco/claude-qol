@@ -92,8 +92,9 @@ Expected:
 - [ ] `/mask` again: new rows show unmasked.
 - [ ] While on, answers appear block by block instead of streaming, and no real value flashes by
       while Claude writes. Ask for a long answer that repeats the record to see it.
-- [ ] Ask Claude to run `echo "jan@example.nl 06-12345678" >&2; exit 3`: the red error text shows
-      bars.
+- [ ] Put `jan@example.nl 06-12345678` in a scratch file and ask Claude to run
+      `cat <file> >&2; exit 3`: the red error text shows bars. Do this with `"tui": "fullscreen"`
+      and with `"tui": "default"` in your settings: they draw a failed call in different ways.
 - [ ] `/mask on` twice: masking stays on. `/mask off` switches it off.
 - [ ] `Passed: 12 tests` and `"key": "SUP-123"` stay readable while on.
 - [ ] Note what still shows unmasked (prompt box while typing, older scrollback).

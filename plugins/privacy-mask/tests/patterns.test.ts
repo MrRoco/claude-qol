@@ -668,15 +668,32 @@ describe("third security review", () => {
     }
   });
 
-  test("a search inside a quoted value stops at its closing quote", () => {
-    for (const [text, expected] of [
-      ['KEY="Password=" DB_PASSWORD="hunter2"', `KEY="Password=" DB_PASSWORD="${BAR}"`],
-      ["KEY='Password=' DB_PASSWORD='hunter2 x'", `KEY='Password=' DB_PASSWORD='${BAR}'`],
-      ['key: "Password: " password: "hunter2 x"', `key: "Password: " password: "${BAR}"`],
-      ['--key-name "--password " --password "hunter2 x"', `--key-name "--password " --password "${BAR}"`],
-    ] as const) {
-      expect(plain(text)).toBe(expected);
+  test("a quote that may open or close a value never shows the next secret", () => {
+    // Which quote opens is a guess, so more than the secret may be hidden.
+    for (const text of [
+      'KEY="Password=" DB_PASSWORD="hunter2 x"',
+      "KEY='Password=' DB_PASSWORD='hunter2 x'",
+      '"KEY=" DB_PASSWORD="hunter2 x"',
+      '"password=" DB_PASSWORD="hunter2 x"',
+      '"key: " password: "hunter2 x"',
+      'key: "Password: " password: "hunter2 x"',
+      '{"key": "password=", "password": "hunter2 x"}',
+      '--key-name "--password " --password "hunter2 x"',
+      "echo \"token='\" password='hunter2 x'",
+      "| Key | `DB_PASSWORD` | hunter2 x |",
+      '| Key | "password" | "hunter2 x" |',
+    ]) {
+      expect(plain(text)).not.toContain("hunter2");
+      expect(plain(text)).not.toContain(" x");
     }
+
+    expect(plain("| Key | `DB_PASSWORD` | hunter2 |")).toBe(
+      `| Key | \`DB_PASSWORD\` | ${BAR} |`,
+    );
+    // The usual forms keep all around the value.
+    expect(plain('A_KEY="a b" DB_PASSWORD="c d" NAME="e"')).toBe(
+      `A_KEY="${BAR}" DB_PASSWORD="${BAR}" NAME="e"`,
+    );
   });
 
   test("text built to make the search slow is masked whole, and quickly", () => {
@@ -692,4 +709,45 @@ describe("third security review", () => {
     const code = "<a key=x href=y>monkey = 1; tokens: 5</a>\n".repeat(5_000);
     expect(plain(code)).toBe(code);
   });
+});
+
+test("a secret stays masked whatever stands around it on the line", () => {
+  // A fixed series, so a failure can be repeated.
+  let state = 7;
+  const pick = (items: readonly string[]): string => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return items[Math.floor(state / 256) % items.length] ?? "";
+  };
+  const secret = "Zq7hunter2";
+  const notations = [
+    `DB_PASSWORD="${secret} x"`,
+    `DB_PASSWORD='${secret}'`,
+    `DB_PASSWORD=${secret}`,
+    `"password": "${secret}"`,
+    `'password' => '${secret}'`,
+    `--password ${secret}`,
+    `define('DB_PASSWORD', '${secret}')`,
+    `<password>${secret}</password>`,
+    `password: ${secret}`,
+    `| password | ${secret} |`,
+    `mysql://app:${secret}@host/db`,
+    `Bearer ${secret}`,
+  ];
+  const around = [
+    "key", "KEY=", "token:", "tokens", "password=", "Password: ", '"', "'",
+    "`", " ", ", ", "|", " | ", "=", "=>", ":", "{", "}", "(", ")", "--key ",
+    "--password ", "<key>", '\\"', "12", "https://", "mysql://u:", "@h", "/",
+    "-", "\n", "define('KEY', ", "**", "0612345678",
+  ];
+
+  for (let i = 0; i < 4_000; i += 1) {
+    const before = [1, 2, 3, 4].map(() => pick(around)).join("");
+    const after = [1, 2].map(() => pick(around)).join("");
+    const text = `${before} ${pick(notations)} ${after}`;
+    const masked = plain(text);
+
+    // Said with the text, as the bar alone would not tell what went wrong.
+    expect(masked.includes(secret) ? text : "").toBe("");
+  }
 });

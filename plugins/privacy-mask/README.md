@@ -57,7 +57,8 @@ that happens to pass the 11-check can be masked too.
 
 It covers your messages, Claude's answers, tool calls and their output (also of a failed call),
 slash command output, notices under the logo, subagent rows, the status line and the spinner
-text. Folded tool groups are unfolded
+text. A failed call shows as a plain row (`Bash(…)` with the masked error), because Claude Code
+would draw the real error itself. Folded tool groups are unfolded
 while masking is on, because their summary line cannot be masked.
 
 ## What is not covered
