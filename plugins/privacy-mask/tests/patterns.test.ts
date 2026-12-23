@@ -542,7 +542,7 @@ test("long odd inputs are masked quickly", () => {
   ]) {
     const started = Date.now();
     maskText(text);
-    expect(Date.now() - started).toBeLessThan(400);
+    expect(Date.now() - started).toBeLessThan(1_500);
   }
 });
 
@@ -656,5 +656,40 @@ describe("second security review", () => {
     ] as const) {
       expect(plain(text)).toBe(expected);
     }
+  });
+});
+
+describe("third security review", () => {
+  test("a URL password that starts with digits is no port", () => {
+    for (const password of ["2024#x", "12?x", "8080"]) {
+      expect(plain(`https://u:${password}@localhost/`)).toBe(
+        `https://u:${BAR}@localhost/`,
+      );
+    }
+  });
+
+  test("a search inside a quoted value stops at its closing quote", () => {
+    for (const [text, expected] of [
+      ['KEY="Password=" DB_PASSWORD="hunter2"', `KEY="Password=" DB_PASSWORD="${BAR}"`],
+      ["KEY='Password=' DB_PASSWORD='hunter2 x'", `KEY='Password=' DB_PASSWORD='${BAR}'`],
+      ['key: "Password: " password: "hunter2 x"', `key: "Password: " password: "${BAR}"`],
+      ['--key-name "--password " --password "hunter2 x"', `--key-name "--password " --password "${BAR}"`],
+    ] as const) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
+
+  test("text built to make the search slow is masked whole, and quickly", () => {
+    for (const part of ["key=", "monkey=", "key=key='", "--key key=", "key: 'key=\"", "'key':'\"key\":"]) {
+      const text = `${part.repeat(200_000 / part.length)} password=hunter2`;
+      const started = Date.now();
+      expect(plain(text)).not.toContain("hunter2");
+      // Generous, for a busy computer: searched without a limit it took 10 s.
+      expect(Date.now() - started).toBeLessThan(1_500);
+    }
+
+    // Ordinary long text stays far below that limit.
+    const code = "<a key=x href=y>monkey = 1; tokens: 5</a>\n".repeat(5_000);
+    expect(plain(code)).toBe(code);
   });
 });

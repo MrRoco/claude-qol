@@ -40,8 +40,9 @@ const KEY_LINE =
 // `scheme://user:`, after which a password may stand: see `maskUrlPasswords`.
 const URL_USER = /\b([a-z][a-z0-9+.-]{1,20}):\/\/[^\s:@/"'<>]*:/gi;
 const URL_END = /[\s"'<>]|$/g;
-// `http://localhost:8080/…`: a port, not a password.
-const WEB_PORT = /^\d{1,5}(?:[/?#]|$)/;
+// `http://localhost:8080/…`: a port, not a password. Before `?` or `#` it may
+// be either, so it is masked.
+const WEB_PORT = /^\d{1,5}(?:\/|$)/;
 // `mysql -pSecret`: the password is written against the flag.
 const MYSQL_PASSWORD =
   /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)[ \t][^\n|;&]{0,200}?(?<=[ \t])-p)("[^"\n]*"|'[^'\n]*'|[^\s"'|;&]+)/g;
@@ -468,37 +469,66 @@ const keepHead = (_match: string, head: string): string => `${head}${BAR}`;
 
 type MaskMatch = (match: string, ...groups: string[]) => string;
 
+// How much text the searches inside values may read again, per character of the
+// whole text and at least. Ordinary text stays far below it.
+const RESCANS_PER_CHARACTER = 2;
+const MIN_RESCANS = 100_000;
+
 /**
  * Like `replace`, for a pattern whose first group is all before the value.
- * When `mask` leaves a match as it is, the search goes on right after that
- * head instead of after the value: `key: "password: x"` holds another one.
+ * When `mask` leaves a match as it is, its value is searched too, as
+ * `key: "password: x"` holds another one. A quoted value is searched by
+ * itself, so its closing quote is never taken for an opening one.
+ *
+ * Text nested so deeply that this gets slow is masked whole.
  */
 const replaceNamed = (
   text: string,
   pattern: RegExp,
   mask: MaskMatch,
 ): string => {
-  let result = "";
-  let from = 0;
-  pattern.lastIndex = 0;
+  let rescans = Math.max(MIN_RESCANS, text.length * RESCANS_PER_CHARACTER);
 
-  for (
-    let found = pattern.exec(text);
-    found !== null;
-    found = pattern.exec(text)
-  ) {
-    const [match, ...groups] = found;
-    const masked = mask(match, ...groups);
+  const search = (part: string): string => {
+    let result = "";
+    let from = 0;
+    pattern.lastIndex = 0;
 
-    if (masked === match) {
-      pattern.lastIndex = found.index + Math.max(1, groups[0]?.length ?? 0);
-    } else {
-      result += text.slice(from, found.index) + masked;
-      from = found.index + match.length;
+    for (
+      let found = pattern.exec(part);
+      found !== null && rescans > 0;
+      found = pattern.exec(part)
+    ) {
+      const [match, ...groups] = found;
+      const masked = mask(match, ...groups);
+      const end = found.index + match.length;
+
+      if (masked !== match) {
+        result += part.slice(from, found.index) + masked;
+        from = end;
+        continue;
+      }
+
+      const headEnd = found.index + Math.max(1, groups[0]?.length ?? 0);
+      const value = part.slice(headEnd, end);
+      rescans -= value.length;
+
+      if (/^["'`]/.test(value)) {
+        result += part.slice(from, headEnd) + search(value);
+        from = end;
+        // The search inside used the same pattern.
+        pattern.lastIndex = end;
+      } else {
+        pattern.lastIndex = headEnd;
+      }
     }
-  }
 
-  return result + text.slice(from);
+    return result + part.slice(from);
+  };
+
+  const result = search(text);
+
+  return rescans > 0 ? result : BAR;
 };
 
 const maskPlainValue: MaskMatch = (match, head = "", name = "", value = "") =>
