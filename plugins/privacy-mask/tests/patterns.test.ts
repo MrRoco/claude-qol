@@ -876,6 +876,21 @@ test("a value is masked to its end, however it is quoted", () => {
   }
 });
 
+test("an escaped backslash does not escape the quote after it", () => {
+  for (const mark of ['"', "'"]) {
+    for (const value of [`a\\\\${mark}my hunter2${mark}`, `\\\\${mark}my hunter2${mark}`, `a\\\\\\\\${mark}my hunter2`]) {
+      for (const text of [
+        `DB_PASSWORD=${value} run`,
+        `tool --password ${value} run`,
+        `mysql -p${value} shop`,
+        `curl -u app:${value} https://x.nl`,
+      ]) {
+        expect(plain(text)).not.toContain("hunter2");
+      }
+    }
+  }
+});
+
 test("quotes inside quotes and stray apostrophes hide no less", () => {
   for (const text of [
     "don't set DB_PASSWORD='!a hunter2' here",

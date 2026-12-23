@@ -50,6 +50,8 @@ const SHELL_WORD = [
   // An escaped quote that opens the value and never closes.
   `(?:(?:[^\\s"'\\\\:]*:)?\\\\+(?:"(?![^\\n]*?\\\\")|'(?![^\\n]*?\\\\'))[^\\n]*|`,
   "(?:",
+  // An even number of backslashes: the quote after them is a real one.
+  `(?<!\\\\)(?:\\\\\\\\)+(?=["'])|`,
   `\\\\+"[^\\n]*?\\\\"|\\\\+'[^\\n]*?\\\\'|`,
   `"(?:[^"\\\\]|\\\\[\\s\\S])*"|'[^']*'|`,
   // Several backslashes: an escape inside a quoted command.
@@ -639,7 +641,11 @@ const escapedEnd = (text: string, at: number, isFirst: boolean): number => {
 
   const next = text[last + 1] ?? "";
 
-  if (next === "\n") {
+  // After an even number of them, a quote is a real one: read on from there.
+  const isRealQuote =
+    (next === '"' || next === "'") && (last - at + 1) % 2 === 0;
+
+  if (next === "\n" || isRealQuote) {
     return last + 1;
   }
 
