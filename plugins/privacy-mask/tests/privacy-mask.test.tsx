@@ -1,7 +1,13 @@
 // UI and command tests of privacy-mask. All personal details here are made up.
 import { expect, test } from "claude-code/testing";
 import type { Engine } from "claude-code/testing";
-import type { On, RenderComponent, RenderPropsOf } from "claude-code";
+import type {
+  On,
+  RenderComponent,
+  RenderPropsOf,
+  TurnStepChunk,
+  TurnStepResult,
+} from "claude-code";
 
 const SURFACES = ["terminal", "desktop"] as const;
 type Surface = (typeof SURFACES)[number];
@@ -480,3 +486,202 @@ test(
     expect(registered).toEqual(["mask"]);
   },
 );
+
+const maskWith = (args: string) => ({ ...MASK, args });
+
+test("/mask on and /mask off set the switch; anything else changes nothing", async ($, on) => {
+  world(on);
+  await startSession($);
+
+  expect((await $.command.run(maskWith("on"))).text).toContain("Masking is on.");
+  expect((await $.command.run(maskWith(" ON "))).text).toContain("Masking is on.");
+  expect((await $.command.run(maskWith("maybe"))).text).toBe(
+    "Usage: /mask, /mask on or /mask off. Masking is on.",
+  );
+  expect((await $.command.run(maskWith("off"))).text).toBe("Masking is off.");
+  expect((await $.command.run(maskWith("off"))).text).toBe("Masking is off.");
+});
+
+test("the error text of a failed call is masked", OPTIONS, async ($, on) => {
+  const seen = world(on);
+  await startSession($);
+  const props = {
+    ...PROPS.ToolResult,
+    isErrored: true,
+    output: `Error: Exit code 3 ${SAMPLE}`,
+  };
+
+  for (const surface of SURFACES) {
+    // Off: the engine's own drawing, untouched.
+    await $.command.run(maskWith("off"));
+    expect(await drawn($, seen, surface, "ToolResult", props)).toEqual(props);
+
+    await $.command.run(maskWith("on"));
+    const ui = await $.ui.mount({
+      plugin: "privacy-mask",
+      surface,
+      component: "ToolResult",
+      props,
+    });
+    const text = await ui.find({ type: "Text" });
+    expect(text?.text).toBe(`Error: Exit code 3 ${MASKED}`);
+    expect(text?.props.color).toBe("error");
+    await ui.unmount();
+  }
+});
+
+test("an error that is no plain text is masked too", OPTIONS, async ($, on) => {
+  world(on);
+  await startSession($);
+  await $.command.run(MASK);
+  const ui = await $.ui.mount({
+    plugin: "privacy-mask",
+    surface: "terminal",
+    component: "ToolResult",
+    props: { ...PROPS.ToolResult, isErrored: true },
+  });
+  const text = (await ui.find({ type: "Text" }))?.text ?? "";
+  expect(text).toContain(BAR);
+  expect(text).not.toContain("piet@example.nl");
+  expect(text).not.toContain("abc123");
+  await ui.unmount();
+});
+
+const STEP = {
+  turnId: "turn-1",
+  index: 0,
+  model: "claude-test",
+  messageCount: 1,
+} as const;
+const text = (index: number, value: string): TurnStepChunk => ({
+  kind: "text",
+  index,
+  text: value,
+});
+
+/** Streams the chunks beneath the mod; `log` tells sent and received apart. */
+const streaming = (
+  on: On,
+  chunks: TurnStepChunk[],
+  log: string[],
+  during?: (sent: number) => Promise<void>,
+) => {
+  on("turn.step", async function* (_, e): AsyncGenerator<
+    TurnStepChunk,
+    TurnStepResult
+  > {
+    let sent = 0;
+
+    for (const chunk of chunks) {
+      log.push(`sent ${chunk.kind === "text" ? chunk.text : chunk.kind}`);
+      yield chunk;
+      sent += 1;
+      await during?.(sent);
+    }
+
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: "whole",
+      toolUses: [],
+      stopReason: "end_turn",
+      usage: null,
+    };
+  });
+};
+
+const readStep = async ($: Engine, log: string[]) => {
+  const stream = $.turn.step(STEP);
+  const received: TurnStepChunk[] = [];
+  let item = await stream.next();
+
+  while (item.done !== true) {
+    const chunk = item.value;
+    received.push(chunk);
+    log.push(`got ${chunk.kind === "text" ? chunk.text : chunk.kind}`);
+    item = await stream.next();
+  }
+
+  return { received, result: item.value };
+};
+
+const REPLY = [
+  text(0, "Mail pi"),
+  text(0, "et@example.nl"),
+  text(1, "Second"),
+];
+
+test("while on, an answer is held until its block is whole, then passed on unchanged", async ($, on) => {
+  const log: string[] = [];
+  world(on);
+  streaming(on, REPLY, log);
+  await startSession($);
+  await $.command.run(MASK);
+
+  const { received, result } = await readStep($, log);
+  expect(received).toEqual(REPLY);
+  expect(result.answer).toBe("whole");
+  expect(log.indexOf("got Mail pi")).toBeGreaterThan(
+    log.indexOf("sent et@example.nl"),
+  );
+  // Block 0 does not wait for the whole reply.
+  expect(log.indexOf("got Mail pi")).toBeLessThan(log.indexOf("got Second"));
+});
+
+test("while off, an answer streams as it comes", async ($, on) => {
+  const log: string[] = [];
+  world(on);
+  streaming(on, REPLY, log);
+  await startSession($);
+
+  const { received } = await readStep($, log);
+  expect(received).toEqual(REPLY);
+  expect(log.indexOf("got Mail pi")).toBeLessThan(
+    log.indexOf("sent et@example.nl"),
+  );
+});
+
+test("masking switched on during an answer holds the rest of it", async ($, on) => {
+  const log: string[] = [];
+  world(on);
+  const chunks = [text(0, "a"), text(0, "b"), text(0, "c"), text(0, "d")];
+  streaming(on, chunks, log, async (sent) => {
+    if (sent === 2) {
+      await $.command.run(maskWith("on"));
+    }
+  });
+  await startSession($);
+
+  const { received } = await readStep($, log);
+  expect(received).toEqual(chunks);
+  expect(log.indexOf("got b")).toBeLessThan(log.indexOf("sent c"));
+  expect(log.indexOf("got c")).toBeGreaterThan(log.indexOf("sent d"));
+});
+
+test("the status line is masked while on", OPTIONS, async ($, on) => {
+  const seen = world(on);
+  await startSession($);
+  const props = {
+    text: `main · ${SAMPLE}`,
+    isManaged: false,
+    isWorking: false,
+    maxRows: 5,
+    columns: 120,
+  };
+  const draw = async (value: string | null) => {
+    const ui = await $.ui.mount({
+      plugin: "privacy-mask",
+      surface: "terminal",
+      component: "StatusLine",
+      props: { ...props, text: value },
+    } as never);
+    await ui.unmount();
+
+    return (seen.get("StatusLine")?.at(-1) as { text: string | null }).text;
+  };
+
+  expect(await draw(props.text)).toBe(props.text);
+  await $.command.run(MASK);
+  expect(await draw(props.text)).toBe(`main · ${MASKED}`);
+  expect(await draw(null)).toBeNull();
+});

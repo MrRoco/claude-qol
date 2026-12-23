@@ -1,6 +1,6 @@
 {
   "name": "privacy-mask",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Masks emails, phone numbers, amounts, IBANs, secrets and listed names on screen while you record",
   "author": { "name": "MrRoco" },
   "license": "MIT",

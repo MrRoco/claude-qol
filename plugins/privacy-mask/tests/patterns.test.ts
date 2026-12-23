@@ -309,3 +309,229 @@ describe("review additions", () => {
     expect(isSecretName("file_path")).toBe(false);
   });
 });
+
+describe("more secret formats", () => {
+  // Built from parts, so no scanner takes a made-up sample for a real key.
+  const body = "AbCdEf1234567890AbCdEf1234567890AbCd";
+
+  test("tokens of common services are masked", () => {
+    const samples = [
+      `github_pat_${body}`,
+      `ghs_${body}`,
+      `ghu_${body}`,
+      `xoxs-${body}`,
+      `xapp-1-${body}`,
+      `rk_live_${body}`,
+      `whsec_${body}`,
+      `npm_${body}`,
+      `pat-eu1-${body}`,
+      `ATATT3x${body}`,
+      `SG.${body}.${body}`,
+      "ASIAABCDEFGHIJKLMNOP",
+    ];
+
+    for (const sample of samples) {
+      expect(plain(`see ${sample} end`)).toBe(`see ${BAR} end`);
+    }
+
+    expect(plain(`https://hooks.slack.com/services/T0/B0/${body}`)).toBe(
+      `https://hooks.slack.com/services/${BAR}`,
+    );
+    expect(plain("npm_config_registry and npm_lifecycle_event")).toBe(
+      "npm_config_registry and npm_lifecycle_event",
+    );
+  });
+
+  test("a private key block is masked, whole, cut off or line by line", () => {
+    const line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7abcdEFGH1234";
+    const begin = "-----BEGIN RSA PRIVATE KEY-----";
+    const end = "-----END RSA PRIVATE KEY-----";
+
+    expect(plain(`a\n${begin}\n${line}\nQ29k\n${end}\nb`)).toBe(`a\n${BAR}\nb`);
+    expect(plain(`${begin}\n${line}\n${line}`)).toBe(BAR);
+    expect(plain(`"${begin}\\n${line}\\n${end}\\n"`)).toBe(`"${BAR}\\n"`);
+    // A diff or a numbered listing hands its lines over one at a time.
+    expect(plain(`+${line}`)).toBe(`+${BAR}`);
+    expect(plain(`   12→${line}`)).toBe(`   12→${BAR}`);
+    // A checksum is no key.
+    const sum = "a1b2c3d4".repeat(8);
+    expect(plain(sum)).toBe(sum);
+    expect(plain("a `-----BEGIN PRIVATE KEY-----` line")).toBe(
+      "a `-----BEGIN PRIVATE KEY-----` line",
+    );
+  });
+
+  test("credentials in headers, URLs and command flags are masked", () => {
+    expect(plain("Authorization: Basic dXNlcjpwYXNz")).toBe(
+      `Authorization: Basic ${BAR}`,
+    );
+    expect(plain("mysql://app:hunter2@localhost/db")).toBe(
+      `mysql://app:${BAR}@localhost/db`,
+    );
+    expect(plain("redis://:hunter2@localhost:6379")).toBe(
+      `redis://:${BAR}@localhost:6379`,
+    );
+    expect(plain("mysql -u app -phunter2 shop")).toBe(
+      `mysql -u app -p${BAR} shop`,
+    );
+    expect(plain("curl -u app:hunter2 https://example.com")).toBe(
+      `curl -u app:${BAR} https://example.com`,
+    );
+    expect(plain("tool --password hunter2 --api-key 'a b' run")).toBe(
+      `tool --password ${BAR} --api-key '${BAR}' run`,
+    );
+    expect(plain("open http://localhost:8080/@scope/pkg")).toBe(
+      "open http://localhost:8080/@scope/pkg",
+    );
+    expect(plain("mkdir -p src/hooks")).toBe("mkdir -p src/hooks");
+  });
+
+  test("PHP, JavaScript, XML and escaped JSON secrets are masked", () => {
+    const cases = [
+      ["'password' => 'hunter2',", `'password' => '${BAR}',`],
+      ["define('DB_PASSWORD', 'hunter2');", `define('DB_PASSWORD', '${BAR}');`],
+      ["$config['password'] = 'hunter2';", `$config['password'] = '${BAR}';`],
+      ["'password' => env('DB_PASSWORD', 'hunter2')", `'password' => env('DB_PASSWORD', '${BAR}')`],
+      ["{ user: 'app', password: 'hunter2' }", `{ user: 'app', password: '${BAR}' }`],
+      ["{'password': 'hunter2'}", `{'password': '${BAR}'}`],
+      ["<password>hunter2</password>", `<password>${BAR}</password>`],
+      ['-d "{\\"password\\":\\"hunter2\\"}"', `-d "{\\"password\\":\\"${BAR}\\"}"`],
+      ["wachtwoord: hunter2", `wachtwoord: ${BAR}`],
+      ["Wachtwoord = hunter2", `Wachtwoord = ${BAR}`],
+    ] as const;
+
+    for (const [text, expected] of cases) {
+      expect(plain(text)).toBe(expected);
+    }
+  });
+
+  test("a YAML secret behind a diff mark, line number or file name is masked", () => {
+    for (const head of ["+  ", "-  ", "12:  ", "    12→  ", "config/app.yml:", "app.yml:12:  "]) {
+      expect(plain(`${head}password: hunter2`)).toBe(`${head}password: ${BAR}`);
+    }
+  });
+
+  test("a password inside a line, a Markdown label or a table is masked", () => {
+    const cases = [
+      ["Zoe, 1234, password: hunter2, ok", `Zoe, 1234, password: ${BAR}, ok`],
+      ["(wachtwoord: hunter2).", `(wachtwoord: ${BAR}).`],
+      ["- **Password:** hunter2", `- **Password:** ${BAR}`],
+      ["**Password**: `hunter2`", `**Password**: \`${BAR}\``],
+      ["the token: abcd1234efgh is new", `the token: ${BAR} is new`],
+      ["| Password | hunter2 |", `| Password | ${BAR} |`],
+      ["| API_KEY | `abcd1234` | x |", `| API_KEY | ${BAR} | x |`],
+    ] as const;
+
+    for (const [text, expected] of cases) {
+      expect(plain(text)).toBe(expected);
+    }
+
+    for (const text of [
+      "The token: a short story",
+      "login(user: string, password: string): void",
+      "| Password | --- |",
+      "| Tokens | 4,000 |",
+      "| Token | Meaning |",
+    ]) {
+      expect(plain(text)).toBe(text);
+    }
+  });
+
+  test("names that only look like a secret keep their value", () => {
+    for (const text of [
+      "Passed: 12 tests",
+      "Tokens: 4,000",
+      "max_tokens: 2048",
+      "token_type: bearer",
+      "keywords: seo",
+      "<li key={item.id}>",
+      "const tokens = split(text)",
+      '"key": "SUP-123"',
+      "primary_key: id",
+      "monkey = banana",
+      "password: string;",
+      "token => token.id",
+    ]) {
+      expect(plain(text)).toBe(text);
+    }
+
+    for (const name of ["dbPassword", "DBPassword", "userpass", "authtoken", "AWS_ACCESS_KEY_ID", "stripeKey", "wachtwoord"]) {
+      expect(isSecretName(name)).toBe(true);
+    }
+
+    for (const name of ["key", "keys", "tokens", "tokenCount", "compass", "cacheKey", "passed"]) {
+      expect(isSecretName(name)).toBe(false);
+    }
+  });
+});
+
+describe("Dutch notation", () => {
+  test("street and number before the postcode are masked", () => {
+    expect(plain("Adres: Dorpsstraat 12, 1234 AB Utrecht")).toBe(
+      `Adres: ${BAR} Utrecht`,
+    );
+    expect(plain("Laan van Meerdervoort 12-a\n1234AB Den Haag")).toBe(
+      `${BAR} Den Haag`,
+    );
+    expect(plain("Release 12, 2024 is out")).toBe("Release 12, 2024 is out");
+  });
+
+  test("amounts in words and thousands are masked", () => {
+    expect(plain("Kost 1.234,56 euro per jaar")).toBe(`Kost ${BAR} per jaar`);
+    expect(plain("Budget 15k euro")).toBe(`Budget ${BAR}`);
+    expect(plain("Budget € 15k of € 1,5 miljoen")).toBe(
+      `Budget ${BAR} of ${BAR}`,
+    );
+    expect(plain("15k regels in euro")).toBe("15k regels in euro");
+  });
+
+  test("phone numbers with other separators are masked; dates are not", () => {
+    for (const phone of ["06 - 12345678", "06/12345678", "06\u00a012345678", "+31\u00a06\u00a012345678", "020/123 45 67"]) {
+      expect(plain(`Bel ${phone} nu`)).toBe(`Bel ${BAR} nu`);
+    }
+
+    for (const date of ["01-02-2026 10:30", "01/02/2026 10:30", "2026-12-23 13:28:52", "09.12.2026 08"]) {
+      expect(plain(date)).toBe(date);
+    }
+  });
+
+  test("an IBAN or BSN with other separators is masked", () => {
+    for (const separator of ["\u00a0", ".", "-"]) {
+      const iban = ["NL91", "ABNA", "0417", "1643", "00"].join(separator);
+      expect(plain(`IBAN ${iban} graag`)).toBe(`IBAN ${BAR} graag`);
+    }
+
+    expect(plain("BSN 1234-56-782")).toBe(`BSN ${BAR}`);
+
+    for (const id of [
+      "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "6ba7b810-0000-1000-8000-00805f9b34fb",
+      "0123456789abcdef0123456789abcdef01234567",
+    ]) {
+      expect(plain(id)).toBe(id);
+    }
+  });
+});
+
+test("long odd inputs are masked quickly", () => {
+  const maskText = createMasker(["Piet Jansen"]);
+
+  for (const text of [
+    " ".repeat(200_000),
+    "-".repeat(200_000),
+    "+ ".repeat(100_000),
+    "Aa ".repeat(70_000),
+    "a.b:".repeat(50_000),
+    "mysql ".repeat(35_000),
+    "'token".repeat(35_000),
+    "0 ".repeat(100_000),
+    "A1b2".repeat(50_000),
+    "-----BEGIN PRIVATE KEY-----\n".repeat(5_000),
+    "password: ".repeat(20_000),
+    "| password ".repeat(20_000),
+  ]) {
+    const started = Date.now();
+    maskText(text);
+    expect(Date.now() - started).toBeLessThan(400);
+  }
+});

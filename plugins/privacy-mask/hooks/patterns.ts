@@ -12,47 +12,173 @@ const MIN_NAME_LENGTH = 2;
 // Secrets come first: a key's value may hold an email or digits that a later
 // rule would only partly cover.
 const SECRET_PREFIX =
-  /(?<![\w-])(?:sk_live_|sk_test_|sk-|ghp_|gho_|xox[bap]-|glpat-)[A-Za-z0-9_-]{8,}/g;
-const AWS_KEY = /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g;
+  /(?<![\w-])(?:[sr]k_live_|[sr]k_test_|sk-|whsec_|gh[pousr]_|github_pat_|xox[a-z]-|xapp-|glpat-|pat-(?:na|eu)\d-|ATATT|ATCTT)[A-Za-z0-9_=-]{8,}/g;
+// Longer and without `_`, so npm's own `npm_config_…` variables are left.
+const NPM_TOKEN = /(?<![\w-])npm_[A-Za-z0-9]{30,}/g;
+const SENDGRID_KEY = /(?<![\w-])SG\.[\w-]{16,}\.[\w-]{16,}/g;
+const SLACK_WEBHOOK = /(hooks\.slack\.com\/[a-z]{1,20}\/)[\w/-]+/g;
+const AWS_KEY = /(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}(?![A-Za-z0-9])/g;
 const GOOGLE_KEY = /(?<![\w-])AIza[0-9A-Za-z_-]{20,}/g;
 // Any case; a token of 8 or more characters keeps prose ("bearer of") out.
 const BEARER = /(\bbearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi;
+const AUTH_HEADER =
+  /(\bauthorization["']?\s{0,8}[:=]\s{0,8}["']?(?:basic|token)\s{1,8})[^\s"']+/gi;
 // A JWT's header is base64url JSON, so it opens with `eyJ` (`{"`); requiring
 // that keeps dotted names such as `example.config.json` out.
 const JWT =
   /(?<![\w-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g;
-const SECRET_WORD = "(?:key|token|secret|pass|pwd)";
-const SECRET_NAME = new RegExp(SECRET_WORD, "i");
+
+// A private key, to its end line or, when that is cut off, to the text's end.
+// The line break after the first line (also an escaped one) keeps prose out.
+const KEY_BLOCK =
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?=\s|\\[nr])(?:[\s\S]*?-----END [A-Z ]{0,40}PRIVATE KEY-----|[\s\S]*$)/g;
+// One line of such a block alone, as a diff or a numbered listing draws it.
+// Both letter cases are required, so a checksum in hex is left.
+const KEY_LINE =
+  /^([ \t]{0,40}(?:\d{1,6}[:→|\t-])?[ \t+-]{0,8})(?=[^\n]{0,80}[a-z])(?=[^\n]{0,80}[A-Z])[A-Za-z0-9+/]{60,}={0,2}$/gm;
+
+// `scheme://user:password@host`: only the password goes.
+const URL_PASSWORD =
+  /(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/"'<>]{0,64}:)[^\s@/"'<>]+(?=@)/gi;
+// `mysql -pSecret`: the password is written against the flag.
+const MYSQL_PASSWORD =
+  /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)[ \t][^\n|;&]{0,200}?(?<=[ \t])-p)("[^"\n]*"|'[^'\n]*'|[^\s"'|;&]+)/g;
+const CURL_USER =
+  /(\bcurl[ \t][^\n|;&]{0,200}?(?<=[ \t])(?:-u|--user)[ =]?["']?[^\s:"']{1,64}:)[^\s"']+/g;
+
+// Finds a name that may mark a secret; `isSecretName` then decides on it.
+const SECRET_WORD =
+  "(?:key|token|secret|pass|pwd|credential|wachtwoord)";
 // The parts of a name around the secret word are bounded: unbounded, a long
 // run such as `keykeykey…` makes the engine retry every split (quadratic).
 const NAME_PART = "[\\w.-]{0,64}";
-const QUOTED_NAME_PART = '[^"\\n]{0,64}';
-// `"api_key": "value"`: the name stays, the value goes. Escaped quotes inside
-// the value (`\\"`) belong to it.
-const JSON_SECRET = new RegExp(
-  `("${QUOTED_NAME_PART}${SECRET_WORD}${QUOTED_NAME_PART}"\\s*:\\s*")((?:[^"\\\\\\n]|\\\\.)+)(")`,
+const NAME = `${NAME_PART}${SECRET_WORD}${NAME_PART}`;
+const QUOTED_NAME = `[^"'\\\\\\n]{0,64}${SECRET_WORD}[^"'\\\\\\n]{0,64}`;
+// Three groups: a value in double quotes, in single quotes (escaped quotes
+// inside belong to it), or bare.
+const QUOTED_VALUE = `"((?:[^"\\\\\\n]|\\\\.)*)"|'((?:[^'\\\\\\n]|\\\\.)*)'`;
+
+// `"api_key": "value"`, PHP's `'password' => 'value'` and
+// `$config['password'] = 'value'`. Bare only when it starts with a digit:
+// anything else there is code.
+const QUOTED_NAME_SECRET = new RegExp(
+  `((["'])(${QUOTED_NAME})\\2\\]?\\s{0,20}(?:=>|:|=(?!=))\\s{0,20})(?:${QUOTED_VALUE}|(\\d[\\w.-]*))`,
+  "gi",
+);
+// The same JSON inside a quoted string: `{\"password\":\"value\"}`.
+const ESCAPED_JSON_SECRET = new RegExp(
+  `(\\\\"(${QUOTED_NAME})\\\\"\\s{0,20}:\\s{0,20}\\\\")([^"\\\\\\n]+)(?=\\\\")`,
+  "gi",
+);
+// `define('DB_PASSWORD', 'value')` and `env('DB_PASSWORD', 'default')`.
+const CALL_SECRET = new RegExp(
+  `(\\b(?:define|env)\\(\\s{0,20}(["'])(${QUOTED_NAME})\\2\\s{0,20},\\s{0,20})(?:${QUOTED_VALUE}|(\\d[\\w.-]*))`,
+  "gi",
+);
+// `{ user: 'app', password: 'value' }`: an unquoted name inside braces.
+const INLINE_SECRET = new RegExp(
+  `((?<=[{,][ \\t]{0,8})(${NAME})[ \\t]{0,8}:[ \\t]{0,8})(?:${QUOTED_VALUE})`,
   "gi",
 );
 // `API_KEY=value`, `password = 'two words'`, `?token=abc&x=1`. `==` is a
-// comparison in code, not an assignment, so it is left alone.
+// comparison and `=>` an arrow in code, not an assignment: both are left.
 const ASSIGNED_SECRET = new RegExp(
-  `((?<![\\w.-])${NAME_PART}${SECRET_WORD}${NAME_PART}\\s*=\\s*)(?!=)(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'\`&]+))`,
+  `((?<![\\w.-])(${NAME})\\s{0,20}=\\s{0,20})(?![=>])(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'\`&]+))`,
   "gi",
 );
-// YAML-style `api_key: value`, only at the start of a line (indent or a list
-// dash allowed), so prose such as "Key: the plan" mid-sentence is left.
+// `--password value`.
+const FLAG_SECRET = new RegExp(
+  `((?<![\\w-])--(${NAME})[ \\t]{1,8})(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'\`|;&-][^\\s"'\`|;&]*))`,
+  "gi",
+);
+// YAML-style `api_key: value`, only at the start of a line, so prose such as
+// "Key: the plan" mid-sentence is left. In front may stand an indent, a list
+// dash, a diff mark, or the file name and line number a search prints.
 const YAML_SECRET = new RegExp(
-  `^([ \\t]*(?:-[ \\t]+)?${NAME_PART}${SECRET_WORD}${NAME_PART}[ \\t]*:[ \\t]+)(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s#][^\\n#]*?))(?=[ \\t]*(?:#|$))`,
+  `^((?:[\\w./-]{1,200}:(?:\\d{1,6}:)?)?[ \\t]{0,40}(?:\\d{1,6}[:→|\\t-])?[ \\t+-]{0,40}(${NAME})[ \\t]*:[ \\t]+)(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s#][^\\n#]*?))(?=[ \\t]*(?:#|$))`,
   "gim",
 );
+// `…, password: value` inside a line, also as a Markdown label
+// (`**Password:** value`). Closing marks after the value are kept.
+const LABELLED_SECRET = new RegExp(
+  `((?<![\\w.-])(${NAME})[*_]{0,2}:[*_]{0,2}[ \\t]{1,8}["'\`]?)([^\\s"'\`█]+)`,
+  "gi",
+);
+// `| Password | value |`
+const TABLE_SECRET = new RegExp(
+  `(\\|[ \\t*_\`]{0,8}(${NAME})[ \\t*_\`]{0,8}\\|[ \\t]{0,40})([^|\\s][^|\\n]{0,400}?)(?=[ \\t]{0,40}\\|)`,
+  "gi",
+);
+const CLOSING_MARKS = /[,;:.)\]}*_]+$/;
+// In prose a password is always one; `token: …` only when the value looks it.
+const PASSWORD_NAME = /(?:passw(?:or)?d|passphrase|wachtwoord|pwd)$/i;
+const LOOKS_SECRET = /^(?=.*\d).{8,}$/;
+const XML_SECRET = new RegExp(
+  `(<(${NAME})(?:\\s[^<>\\n]{0,200})?>)([^<\\n]+)(?=</)`,
+  "gi",
+);
+// A type or an empty value where the secret would stand: code, not a secret.
+const NO_VALUE =
+  /^(?:string|number|boolean|any|unknown|null|undefined|true|false|none)\b[;,]?$/i;
+
+// The parts of a name: `dbPassword`, `API_KEY` and `x-api-key` each split.
+const NAME_WORDS = /[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+/g;
+// Also as the end of a word, for names written as one: `dbpassword`.
+const SECRET_NAME_WORD =
+  /(?:password|passwords|passwd|passphrase|wachtwoord|secret|secrets|token|pwd|credential|credentials|apikey|secretkey|accesskey|privatekey)$|^(?:db|user|smtp|mysql|ftp|mail)?pass$/;
+// `key` alone, or one of these, names a place in data or code, not a secret.
+const PLAIN_KEYS = new Set([
+  "primary",
+  "foreign",
+  "unique",
+  "sort",
+  "cache",
+  "partition",
+  "index",
+  "row",
+  "column",
+  "object",
+  "group",
+  "order",
+  "react",
+  "issue",
+  "ticket",
+  "translation",
+  "lang",
+  "hot",
+  "public",
+]);
+// A name that ends in one of these says something about the secret.
+const ABOUT_SECRET = new Set([
+  "count",
+  "limit",
+  "type",
+  "usage",
+  "budget",
+  "length",
+  "size",
+  "name",
+  "ttl",
+  "expires",
+  "expiry",
+  "expiration",
+]);
 
 const EMAIL =
   /(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/g;
 
+// Separators people write inside numbers, a non-breaking space among them.
+const SPACE = "[ \\u00a0\\u202f]";
+
 // Greedy on purpose: the callback trims back to the longest part that passes
 // the mod-97 check, so a word written after an IBAN does not hide it.
-const IBAN_CANDIDATE =
-  /(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?: ?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])/g;
+const IBAN_CANDIDATE = new RegExp(
+  `(?<![A-Za-z0-9])[A-Za-z]{2}\\d{2}(?:${SPACE}?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])`,
+  "g",
+);
+// With dots or dashes only in its groups of four, so a UUID is no candidate.
+const IBAN_GROUPED =
+  /(?<![\w.-])[A-Z]{2}\d{2}([.-])[A-Z0-9]{4}(?:\1[A-Z0-9]{4}){1,6}(?:\1[A-Z0-9]{1,3})?(?![\w-])/g;
 const IBAN_MIN_LENGTH = 15;
 
 // Postcode plus house number; a postcode alone is not personal enough to hide.
@@ -61,23 +187,42 @@ const IBAN_MIN_LENGTH = 15;
 const POSTCODE_NUMBER =
   /(?<![\w])[1-9]\d{3}(?:[A-Za-z]{2}| [A-Z]{2})\s+\d{1,5}(?:[ -]?[A-Za-z](?![A-Za-z])|-\d{1,4})?(?![\w])/g;
 
-// Nine digits, with spaces or dots between groups; checked with the 11-check.
-const BSN_CANDIDATE = /(?<![\d.,])\d(?:[ .]?\d){8}(?![ .,]?\d)/g;
+// `Dorpsstraat 12, 1234 AB`: the street's name (up to five words, the first
+// with a capital), the number and the postcode.
+const STREET_POSTCODE =
+  /(?<![\p{L}\p{N}])\p{Lu}[\p{L}.'’-]{1,40}(?: [\p{L}.'’-]{1,40}){0,4} \d{1,5}(?:[ -]?[A-Za-z]{1,2}|-\d{1,4})?(?:,\s{0,4}|\s{1,4})[1-9]\d{3} ?[A-Z]{2}(?![\p{L}\p{N}])/gu;
 
+// Nine digits, with spaces or dots between groups, or dashes in the usual
+// places; checked with the 11-check.
+const BSN_CANDIDATE = new RegExp(
+  `(?<![\\d.,-])(?:\\d(?:(?:${SPACE}|\\.)?\\d){8}|\\d{4}-\\d{2}-\\d{3}|\\d{3}-\\d{3}-\\d{3})(?!(?:${SPACE}|[.,-])?\\d)`,
+  "g",
+);
+
+// Between two digits of a phone number: a space, a mark, or both.
+const PHONE_GAP = `(?:${SPACE}?[-./\\u2010-\\u2013]${SPACE}?|${SPACE})?`;
 // `+31 6 …` and the `0031 6 …` dialling form.
-const PHONE_INTERNATIONAL =
-  /(?<![\w+])(?:\+|00)\d{1,3}(?:[ .-]?\(?\d\)?){7,13}(?![\d])/g;
-// `06-12345678`, `020 123 4567` and `(020) 123 4567`.
-const PHONE_DUTCH = /(?<![\w+.,(])\(?0(?:[ .-]?\)?[ .-]?\d){9}(?![\d])/g;
+const PHONE_INTERNATIONAL = new RegExp(
+  `(?<![\\w+-])(?:\\+|00)\\d{1,3}(?:${PHONE_GAP}\\(?\\d\\)?){7,13}(?!\\w)`,
+  "g",
+);
+// `06-12345678`, `06 - 12345678`, `020 123 4567` and `(020) 123 4567`.
+const PHONE_DUTCH = new RegExp(
+  `(?<![\\w+.,(/-])\\(?0(?:${PHONE_GAP}\\)?${PHONE_GAP}\\d){9}(?!\\w)`,
+  "g",
+);
+// `01-02-2026 10:30` has ten digits too.
+const DATE_START = /^\d{1,2}([-./ ])\d{1,2}\1(?:19|20)\d{2}(?!\d)/;
 const MIN_PHONE_DIGITS = 9;
 
-const AMOUNT = "\\d(?:[\\d.,]*\\d)?(?:,-)?";
+const AMOUNT =
+  "\\d(?:[\\d.,]*\\d)?(?:,-)?(?:\\s?(?:k|K|mln|miljoen|mld|miljard)(?![A-Za-z]))?";
 const MONEY_BEFORE = new RegExp(
   `(?:[€$£]|(?<![A-Za-z])(?:EUR|USD)(?![A-Za-z]))\\s?-?${AMOUNT}`,
   "g",
 );
 const MONEY_AFTER = new RegExp(
-  `(?<![\\w.,])${AMOUNT}\\s?(?:€|(?:EUR|USD)(?![A-Za-z]))`,
+  `(?<![\\w.,])${AMOUNT}\\s?(?:€|(?:EUR|USD|[Ee]uro)(?![A-Za-z]))`,
   "g",
 );
 
@@ -101,9 +246,9 @@ export const isValidBsn = (text: string): boolean => {
   return sum % 11 === 0;
 };
 
-/** The IBAN mod-97 check, on the text with spaces taken out. */
+/** The IBAN mod-97 check, on the text without its separators. */
 export const isValidIban = (text: string): boolean => {
-  const compact = text.replace(/ /g, "").toUpperCase();
+  const compact = text.replace(/[ \u00a0\u202f.-]/g, "").toUpperCase();
 
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact)) {
     return false;
@@ -127,7 +272,8 @@ export const isValidIban = (text: string): boolean => {
 /** The longest start of an IBAN candidate that passes mod-97, or undefined. */
 const validIbanPrefix = (candidate: string): string | undefined => {
   for (let end = candidate.length; end >= IBAN_MIN_LENGTH; end--) {
-    const isAtBoundary = end === candidate.length || candidate[end] === " ";
+    const isAtBoundary = end === candidate.length ||
+      !/[A-Za-z0-9]/.test(candidate[end] ?? "");
     const prefix = candidate.slice(0, end);
 
     if (isAtBoundary && isValidIban(prefix)) {
@@ -138,57 +284,139 @@ const validIbanPrefix = (candidate: string): string | undefined => {
   return undefined;
 };
 
-const maskIbans = (text: string): string =>
-  text.replace(IBAN_CANDIDATE, (candidate) => {
+const maskIbans = (text: string): string => {
+  const maskValid = (candidate: string): string => {
     const iban = validIbanPrefix(candidate);
 
     return iban === undefined ? candidate : BAR + candidate.slice(iban.length);
-  });
+  };
+
+  return text
+    .replace(IBAN_CANDIDATE, maskValid)
+    .replace(IBAN_GROUPED, maskValid);
+};
 
 const maskPhones = (text: string): string => {
   const keepShort = (match: string): string =>
-    digitsOf(match).length >= MIN_PHONE_DIGITS ? BAR : match;
+    digitsOf(match).length >= MIN_PHONE_DIGITS && !DATE_START.test(match)
+      ? BAR
+      : match;
 
   return text
     .replace(PHONE_INTERNATIONAL, keepShort)
     .replace(PHONE_DUTCH, keepShort);
 };
 
-/** Rebuilds `name = value` (or `name: value`) with the value masked; empty values stay. */
-const maskAssigned = (
+/** Whether a field name says its value is a secret (`password`, `api_key`). */
+export const isSecretName = (name: string): boolean => {
+  const words = (name.match(NAME_WORDS) ?? []).map((word) =>
+    word.toLowerCase(),
+  );
+  const last = words[words.length - 1];
+
+  if (last === undefined || ABOUT_SECRET.has(last)) {
+    return false;
+  }
+
+  return words.some((word, index) =>
+    word === "key" || word === "keys"
+      ? index > 0 && !PLAIN_KEYS.has(words[index - 1] ?? "")
+      : SECRET_NAME_WORD.test(word),
+  );
+};
+
+/**
+ * Rebuilds a `name = value` match with the value masked, in the quotes it
+ * had. Left as it is when the name marks no secret or there is no value.
+ */
+const maskValueOf = (
   match: string,
   head: string,
+  name: string,
   doubleQuoted: string | undefined,
   singleQuoted: string | undefined,
   bare: string | undefined,
 ): string => {
+  const value = doubleQuoted ?? singleQuoted ?? bare ?? "";
+
+  if (value === "" || !isSecretName(name)) {
+    return match;
+  }
   if (doubleQuoted !== undefined) {
-    return doubleQuoted === "" ? match : `${head}"${BAR}"`;
+    return `${head}"${BAR}"`;
   }
   if (singleQuoted !== undefined) {
-    return singleQuoted === "" ? match : `${head}'${BAR}'`;
+    return `${head}'${BAR}'`;
   }
 
-  return bare === undefined || bare === "" ? match : `${head}${BAR}`;
+  return NO_VALUE.test(value) ? match : `${head}${BAR}`;
 };
+
+/** The same for a pattern whose name stands between quotes: `quote` is that mark. */
+const maskQuotedName = (
+  match: string,
+  head: string,
+  _quote: string,
+  name: string,
+  doubleQuoted: string | undefined,
+  singleQuoted: string | undefined,
+  bare: string | undefined,
+): string =>
+  maskValueOf(match, head, name, doubleQuoted, singleQuoted, bare);
+
+/** Masks a value that stands after its name in prose or in a table. */
+const maskLabelled = (
+  match: string,
+  head: string,
+  name: string,
+  found: string,
+): string => {
+  const marks = CLOSING_MARKS.exec(found)?.[0] ?? "";
+  const value = found.slice(0, found.length - marks.length);
+  const isSecret =
+    isSecretName(name) &&
+    /[\p{L}\p{N}]/u.test(value) &&
+    !NO_VALUE.test(value) &&
+    (PASSWORD_NAME.test(name) || LOOKS_SECRET.test(value));
+
+  return isSecret ? `${head}${BAR}${marks}` : match;
+};
+
+const keepHead = (_match: string, head: string): string => `${head}${BAR}`;
 
 const maskSecrets = (text: string): string =>
   text
-    .replace(
-      JSON_SECRET,
-      (_match, head: string, _value: string, tail: string) =>
-        `${head}${BAR}${tail}`,
+    .replace(KEY_BLOCK, BAR)
+    .replace(KEY_LINE, keepHead)
+    // Before the quoted names: `'password' => env('DB_PASSWORD', 'x')`.
+    .replace(CALL_SECRET, maskQuotedName)
+    .replace(QUOTED_NAME_SECRET, maskQuotedName)
+    .replace(ESCAPED_JSON_SECRET, (match, head: string, name: string) =>
+      isSecretName(name) ? `${head}${BAR}` : match,
     )
-    .replace(YAML_SECRET, maskAssigned)
-    .replace(ASSIGNED_SECRET, maskAssigned)
+    .replace(INLINE_SECRET, (match, head, name, double, single) =>
+      maskValueOf(match, head, name, double, single, undefined),
+    )
+    .replace(YAML_SECRET, maskValueOf)
+    .replace(LABELLED_SECRET, maskLabelled)
+    .replace(TABLE_SECRET, maskLabelled)
+    .replace(ASSIGNED_SECRET, maskValueOf)
+    .replace(FLAG_SECRET, maskValueOf)
+    .replace(XML_SECRET, (match, head: string, name: string) =>
+      isSecretName(name) ? `${head}${BAR}` : match,
+    )
+    .replace(MYSQL_PASSWORD, keepHead)
+    .replace(CURL_USER, keepHead)
+    .replace(URL_PASSWORD, keepHead)
+    .replace(SLACK_WEBHOOK, keepHead)
     .replace(SECRET_PREFIX, BAR)
+    .replace(NPM_TOKEN, BAR)
+    .replace(SENDGRID_KEY, BAR)
     .replace(AWS_KEY, BAR)
     .replace(GOOGLE_KEY, BAR)
-    .replace(BEARER, (_match, head: string) => `${head}${BAR}`)
+    .replace(BEARER, keepHead)
+    .replace(AUTH_HEADER, keepHead)
     .replace(JWT, BAR);
-
-/** Whether a field name says its value is a secret (`password`, `api_key`). */
-export const isSecretName = (name: string): boolean => SECRET_NAME.test(name);
 
 const escapeRegExp = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -250,6 +478,7 @@ export const createMasker = (names: readonly unknown[]): Masker => {
     masked = masked.replace(EMAIL, BAR);
     masked = maskIbans(masked);
     masked = masked.replace(POSTCODE_NUMBER, BAR);
+    masked = masked.replace(STREET_POSTCODE, BAR);
     // Phones before BSNs: the last nine digits of a phone number can pass the
     // 11-check by chance, which would leave its country code showing.
     masked = maskPhones(masked);
