@@ -53,7 +53,8 @@ claude plugin install privacy-mask@qol
 - The names from your list
 
 Masking errs on the side of hiding: a shell variable such as `$1` or a nine-digit order number
-that happens to pass the 11-check can be masked too.
+that happens to pass the 11-check can be masked too. When a quote around a secret is never closed,
+the rest of the line is hidden.
 
 It covers your messages, Claude's answers, tool calls and their output (also of a failed call),
 slash command output, notices under the logo, subagent rows, the status line and the spinner

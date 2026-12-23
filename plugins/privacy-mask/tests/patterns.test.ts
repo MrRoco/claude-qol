@@ -534,9 +534,16 @@ test("long odd inputs are masked quickly", () => {
     "mysql://a:".repeat(20_000),
     "mysql://a:b@".repeat(18_000),
     "mysql://".repeat(25_000),
+    "token=".repeat(33_000),
+    'token="a'.repeat(25_000),
+    `${"'".repeat(1_000)}token=a'`.repeat(200),
     "x:".repeat(100_000),
     "curl ".repeat(40_000),
     "curl -u a:".repeat(20_000),
+    `curl -${"u".repeat(200_000)}`,
+    `curl ${"-u".repeat(100_000)}`,
+    `curl ${'-u "'.repeat(50_000)}`,
+    `mysql ${' -p\\"'.repeat(40_000)}`,
     `curl ${"'".repeat(200_001)}`,
     `mysql ${'\\"'.repeat(100_000)}`,
     "mysql -p\n".repeat(22_000),
@@ -772,6 +779,16 @@ test("curl and mysql passwords are found anywhere in the command", () => {
     "curl -u 'app:my hunter2' https://x.nl",
     "curl -u \\\n  app:hunter2 https://x.nl",
     `curl -u app:a"b hunter2" https://x.nl`,
+    // Quotes and spaces, escaped the ways a shell knows.
+    'mysql -p"a\\" hunter2" shop',
+    "mysql -pa\\ hunter2 shop",
+    "mysql -p'a'\\'' hunter2' shop",
+    'curl -u "app:a\\" hunter2" https://x.nl',
+    "curl -u app:a\\ hunter2 https://x.nl",
+    "curl -u 'app:a'\\'' hunter2' https://x.nl",
+    'curl -u "app":"a hunter2" https://x.nl',
+    'curl -u "app:never closed hunter2',
+    "curl -uapp:hunter2 https://x.nl",
     "mysql --password='x;y' -phunter2 shop",
     `mysql --init-command="${long}" -phunter2 shop`,
     "mysqldump -u app -p'my hunter2' shop",
@@ -781,6 +798,9 @@ test("curl and mysql passwords are found anywhere in the command", () => {
     expect(plain(text)).not.toContain("hunter2");
   }
 
+  expect(plain('curl -u "app:two words" https://x.nl')).toBe(
+    `curl -u "app:${BAR}" https://x.nl`,
+  );
   expect(plain("curl -u app:hunter2 https://x.nl")).toBe(
     `curl -u app:${BAR} https://x.nl`,
   );
@@ -795,5 +815,38 @@ test("curl and mysql passwords are found anywhere in the command", () => {
     "mysql docs\nls -la",
   ]) {
     expect(plain(text)).toBe(text);
+  }
+});
+
+test("a value is masked to its end, however it is quoted", () => {
+  for (const text of [
+    'DB_PASSWORD="cut off hunter2',
+    "DB_PASSWORD='cut off hunter2",
+    'DB_PASSWORD="a\\" hunter2" run',
+    "DB_PASSWORD=a\\ hunter2 run",
+    `DB_PASSWORD='a'"b hunter2" run`,
+    "DB_PASSWORD=a&hunter2",
+    "DB_PASSWORD=a`hunter2",
+    'tool --password "a\\" hunter2" go',
+    'tool --password "cut off hunter2',
+    'tool --password="cut off hunter2',
+    'password: "cut off #hunter2',
+    'password: "a\\" #hunter2"',
+    "password: a#hunter2",
+    'see password: "a\\" hunter2" ok',
+  ]) {
+    expect(plain(text)).not.toContain("hunter2");
+  }
+
+  // What stands around the value stays, in the usual forms.
+  for (const [text, expected] of [
+    ['curl -d "password=hunter2" https://x.nl', `curl -d "password=${BAR}" https://x.nl`],
+    ["curl -d 'token=hunter2&x=1' -H 'a: b'", `curl -d 'token=${BAR}&x=1' -H 'a: b'`],
+    ["set `API_KEY=hunter2` first", `set \`API_KEY=${BAR}\` first`],
+    ["password: hunter2 # the old one", `password: ${BAR} # the old one`],
+    ['password: "hunter2" # old', `password: "${BAR}" # old`],
+    ['PASSWORD="hunter2" NAME="x"', `PASSWORD="${BAR}" NAME="x"`],
+  ] as const) {
+    expect(plain(text)).toBe(expected);
   }
 });

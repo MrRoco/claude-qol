@@ -43,28 +43,19 @@ const URL_END = /[\s"'<>]|$/g;
 // `http://localhost:8080/…`: a port, not a password. Before `?` or `#` it may
 // be either, so it is masked.
 const WEB_PORT = /^\d{1,5}(?:\/|$)/;
-// A command, and the flag it takes a password in: the first group of the flag
-// is all before the password.
-const COMMAND_PASSWORDS: readonly (readonly [RegExp, RegExp])[] = [
-  // `mysql -pSecret`: written against the flag.
-  [
-    /\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?=[ \t])/g,
-    /((?<=\s)-p)(?:"[^"]*"|'[^']*'|["'][^\n]*|\\.|[^\s"'\\])+/g,
-  ],
-  // `curl -u user:secret`, also `-sSu` and `--user=`; then in quotes.
-  [
-    /\bcurl(?=[ \t])/g,
-    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}[^\s:"'\\]*:)(?:"[^"]*"|'[^']*'|[^\s"'])+/g,
-  ],
-  [
-    /\bcurl(?=[ \t])/g,
-    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}"[^":]*:)[^"]+/g,
-  ],
-  [
-    /\bcurl(?=[ \t])/g,
-    /((?<=\s)(?:-[A-Za-z]*u|--user)[\s=\\]{0,8}'[^':]*:)[^']+/g,
-  ],
-];
+// One word as a shell reads it: quotes, escapes and all. A quote that is never
+// closed takes the rest of the line.
+const SHELL_WORD =
+  "(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|\\\\[\\s\\S]|[\"'][^\\n]*|[^\\s\"'\\\\])+";
+// `mysql -pSecret`: the password is written against the flag.
+const MYSQL = /\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?=[ \t])/g;
+const MYSQL_FLAG = new RegExp(`((?<=\\s)-p)${SHELL_WORD}`, "g");
+// `curl -u user:secret`, also `-sSu` and `--user=`.
+const CURL = /\bcurl(?=[ \t])/g;
+const CURL_FLAG = new RegExp(
+  `((?<=\\s)(?:-[A-Za-z]{0,16}?u|--user)(?:[\\s=]|\\\\\\n){0,8})${SHELL_WORD}`,
+  "g",
+);
 // The rest of a command: to the end of the line, past any line break in quotes
 // or after a backslash. Not cut at `;`, `|` or `&`: those may be quoted.
 const COMMAND_REST =
@@ -105,28 +96,29 @@ const INLINE_SECRET = new RegExp(
   `((?<=[{,][ \\t]{0,8})(${NAME})[ \\t]{0,8}:[ \\t]{0,8})(?:${QUOTED_VALUE})`,
   "gi",
 );
-// `API_KEY=value`, `password = 'two words'`, `?token=abc&x=1`. `==` is a
-// comparison and `=>` an arrow in code, not an assignment: both are left.
-const ASSIGNED_SECRET = new RegExp(
-  `((?<![\\w.-])(${NAME})\\s{0,20}=\\s{0,20})(?![=>])(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'\`&]+))`,
+// `API_KEY=value`, `password = 'two words'`, `?token=abc&x=1`, up to the
+// value: `wordEnd` reads that. `==` is a comparison and `=>` an arrow in code,
+// not an assignment: both are left.
+const ASSIGNED_NAME = new RegExp(
+  `(?<![\\w.-])(${NAME})\\s{0,20}=(?![=>])\\s{0,20}`,
   "gi",
 );
 // `--password value`.
-const FLAG_SECRET = new RegExp(
-  `((?<![\\w-])--(${NAME})[ \\t]{1,8})(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'\`|;&-][^\\s"'\`|;&]*))`,
+const FLAG_NAME = new RegExp(
+  `(?<![\\w-])--(${NAME})[ \\t]{1,8}(?![|;&-])`,
   "gi",
 );
 // YAML-style `api_key: value`, only at the start of a line, so prose such as
 // "Key: the plan" mid-sentence is left. In front may stand an indent, a list
 // dash, a diff mark, or the file name and line number a search prints.
 const YAML_SECRET = new RegExp(
-  `^((?:[\\w./-]{1,200}:(?:\\d{1,6}:)?)?[ \\t]{0,40}(?:\\d{1,6}[:→|\\t-])?[ \\t+-]{0,40}(${NAME})[ \\t]*:[ \\t]+)(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s#][^\\n#]*?))(?=[ \\t]*(?:#|$))`,
+  `^((?:[\\w./-]{1,200}:(?:\\d{1,6}:)?)?[ \\t]{0,40}(?:\\d{1,6}[:→|\\t-])?[ \\t+-]{0,40}(${NAME})[ \\t]*:[ \\t]+)(?:"((?:[^"\\\\\\n]|\\\\.)*)"|'([^'\\n]*)'|(["'][^\\n]*|[^\\s#](?:[^\\n#]|(?<=\\S)#)*?))(?=[ \\t]*$|[ \\t]+#)`,
   "gim",
 );
 // `…, password: value` inside a line, also as a Markdown label
 // (`**Password:** value`). Closing marks after the value are kept.
 const LABELLED_SECRET = new RegExp(
-  `((?<![\\w.-])(${NAME})[*_]{0,2}:[*_]{0,2}[ \\t]{1,8})(?:(["'\`])((?:(?!\\3)[^\\n])*)|([^\\s"'\`█]+))`,
+  `((?<![\\w.-])(${NAME})[*_]{0,2}:[*_]{0,2}[ \\t]{1,8})(?:(["'\`])((?:\\\\.|(?!\\3)[^\\n])*)|([^\\s"'\`█]+))`,
   "gi",
 );
 // `| Password | value |`
@@ -582,10 +574,128 @@ const NAMED_SECRETS: readonly (readonly [RegExp, MaskMatch])[] = [
   [YAML_SECRET, maskValueOf as MaskMatch],
   [LABELLED_SECRET, maskLabelled as MaskMatch],
   [TABLE_SECRET, maskBare],
-  [ASSIGNED_SECRET, maskValueOf as MaskMatch],
-  [FLAG_SECRET, maskValueOf as MaskMatch],
   [XML_SECRET, maskPlainValue],
 ];
+
+/** How far back a line is read to see whether a value stands inside quotes. */
+const LOOK_BACK = 300;
+
+/** The quote mark that is still open right before `at`, if any. */
+const openQuote = (text: string, at: number): string | null => {
+  const from = Math.max(text.lastIndexOf("\n", at - 1) + 1, at - LOOK_BACK);
+  let open: string | null = null;
+
+  for (let i = from; i < at; i += 1) {
+    const mark = text[i] ?? "";
+
+    if (mark === "\\") {
+      i += 1;
+    } else if (open === null ? mark === '"' || mark === "'" : mark === open) {
+      open = open === null ? mark : null;
+    }
+  }
+
+  return open;
+};
+
+/** Where the quote that opens at `at` closes on its line, or -1. */
+const closingQuote = (text: string, at: number): number => {
+  const mark = text[at];
+
+  for (let i = at + 1; i < text.length && text[i] !== "\n"; i += 1) {
+    if (text[i] === "\\" && mark === '"') {
+      i += 1;
+    } else if (text[i] === mark) {
+      return i;
+    }
+  }
+
+  return -1;
+};
+
+/**
+ * Where the value that starts at `start` ends, read as a shell reads a word:
+ * quoted parts and escaped spaces belong to it. A quote that never closes
+ * takes the rest of the line. `outer` is the quote the whole stands in, which
+ * ends it: `-d "password=x"`.
+ */
+const wordEnd = (
+  text: string,
+  start: number,
+  outer: string | null,
+): number => {
+  let i = start;
+
+  while (i < text.length) {
+    const mark = text[i] ?? "";
+    const isLastMark = !/[\p{L}\p{N}]/u.test(text[i + 1] ?? "");
+
+    if (/\s/.test(mark)) {
+      return i;
+    }
+
+    if (mark === "\\") {
+      i += text[i + 1] === "\n" ? 1 : 2;
+    } else if (mark === '"' || mark === "'") {
+      if (mark === outer && isLastMark) {
+        return i;
+      }
+
+      const close = closingQuote(text, i);
+
+      if (close === -1) {
+        const lineEnd = text.indexOf("\n", i);
+
+        return lineEnd === -1 ? text.length : lineEnd;
+      }
+
+      i = close + 1;
+    } else if (
+      (mark === "`" && isLastMark) ||
+      (mark === "&" && /^&[\w.%[\]-]{1,64}=/.test(text.slice(i, i + 66)))
+    ) {
+      return i;
+    } else {
+      i += 1;
+    }
+  }
+
+  return text.length;
+};
+
+/** The values after `NAME=` or `--name`; null when that takes too long. */
+const wordRegions = (text: string, head: RegExp): Region[] | null => {
+  const regions: Region[] = [];
+  let cover = Math.max(MIN_COVER, text.length * COVER_PER_CHARACTER);
+
+  for (const found of text.matchAll(head)) {
+    const name = found[1] ?? "";
+    const start = found.index + found[0].length;
+    const end = wordEnd(text, start, openQuote(text, found.index));
+    const word = text.slice(start, end);
+    const mark = word[0] ?? "";
+    const isQuoted =
+      (mark === '"' || mark === "'") &&
+      closingQuote(text, start) === end - 1;
+    const value = isQuoted ? word.slice(1, -1) : word;
+
+    if (isSecretValue(name, value) && (isQuoted || !NO_VALUE.test(value))) {
+      regions.push({
+        start,
+        end,
+        shown: isQuoted ? `${mark}${BAR}${mark}` : BAR,
+      });
+    }
+
+    cover -= word.length;
+
+    if (cover < 0) {
+      return null;
+    }
+  }
+
+  return regions;
+};
 
 /**
  * The passwords in `scheme://user:password@host`, up to the last `@` of the
@@ -651,11 +761,15 @@ const formRegions = (text: string, pattern: RegExp, hasHead: boolean): Region[] 
     shown: BAR,
   }));
 
-/** The passwords in the flags of a command, wherever they stand in it. */
+/**
+ * The passwords in the flags of a command, wherever they stand in it. With
+ * `hasUser` the word is `user:password`, and what is before the colon stays.
+ */
 const commandRegions = (
   text: string,
   command: RegExp,
   flag: RegExp,
+  hasUser: boolean,
 ): Region[] => {
   const regions: Region[] = [];
   command.lastIndex = 0;
@@ -670,7 +784,20 @@ const commandRegions = (
     const rest = COMMAND_REST.exec(text)?.[0] ?? "";
 
     for (const { start, end } of formRegions(rest, flag, true)) {
-      regions.push({ start: from + start, end: from + end, shown: BAR });
+      const word = rest.slice(start, end);
+      const colon = hasUser ? word.indexOf(":") : -1;
+
+      if (hasUser && colon === -1) {
+        continue;
+      }
+
+      // The closing quote stays when the whole word stands in quotes.
+      const isQuoted = colon > 0 && /^(["'])[^"'\\]*\1$/.test(word);
+      regions.push({
+        start: from + start + colon + 1,
+        end: from + end - (isQuoted ? 1 : 0),
+        shown: BAR,
+      });
     }
 
     command.lastIndex = from + rest.length;
@@ -688,14 +815,19 @@ const maskSecrets = (text: string): string => {
     ...FORMS.flatMap((pattern) => formRegions(text, pattern, false)),
     ...FORMS_WITH_HEAD.flatMap((pattern) => formRegions(text, pattern, true)),
     ...urlRegions(text),
-    ...COMMAND_PASSWORDS.flatMap(([command, flag]) =>
-      commandRegions(text, command, flag),
-    ),
+    ...commandRegions(text, MYSQL, MYSQL_FLAG, false),
+    ...commandRegions(text, CURL, CURL_FLAG, true),
   ];
 
-  for (const [pattern, mask] of NAMED_SECRETS) {
-    const found = secretRegions(text, pattern, mask);
+  const named = [
+    ...NAMED_SECRETS.map(([pattern, mask]) =>
+      secretRegions(text, pattern, mask),
+    ),
+    wordRegions(text, ASSIGNED_NAME),
+    wordRegions(text, FLAG_NAME),
+  ];
 
+  for (const found of named) {
     if (found === null) {
       return BAR;
     }
