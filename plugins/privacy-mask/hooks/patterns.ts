@@ -604,8 +604,15 @@ const openQuote = (text: string, at: number): string | null => {
 
     if (mark === "\\") {
       i += 1;
-    } else if (open === null ? mark === '"' || mark === "'" : mark === open) {
-      open = open === null ? mark : null;
+    } else if (mark === open) {
+      open = null;
+    } else if (
+      open === null &&
+      (mark === '"' ||
+        // Between two letters it is an apostrophe: `don't`.
+        (mark === "'" && !/\p{L}'\p{L}/u.test(text.slice(i - 1, i + 2))))
+    ) {
+      open = mark;
     }
   }
 
@@ -697,8 +704,11 @@ const wordEnd = (
       const close = closingQuote(text, i);
 
       // `outer` is a guess: an apostrophe earlier on the line fools it. So a
-      // value that starts with a quote is read as quoted when it can be.
-      if (mark === outer && isLastMark && (i > start || close === -1)) {
+      // value that starts with a quote, or with backslashes and then a quote,
+      // is read as quoted when it can be.
+      const isAtStart = /^\\*$/.test(text.slice(start, i));
+
+      if (mark === outer && isLastMark && (!isAtStart || close === -1)) {
         return i;
       }
 

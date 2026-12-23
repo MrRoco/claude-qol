@@ -891,6 +891,20 @@ test("an escaped backslash does not escape the quote after it", () => {
   }
 });
 
+test("an apostrophe or quote earlier on the line does not end a value early", () => {
+  for (const before of ["don't set ", "the users' ", "it's 5 o' clock: "]) {
+    for (const value of ["\\\\'!a hunter2'", "\\\\\\\\' hunter2'", "'!a hunter2'"]) {
+      expect(plain(`${before}DB_PASSWORD=${value} here`)).not.toContain("hunter2");
+      expect(plain(`${before}tool --password ${value} here`)).not.toContain("hunter2");
+    }
+  }
+
+  // An apostrophe inside a word opens nothing, so this quote is the value's.
+  expect(plain("don't set DB_PASSWORD=a'!a hunter2' here")).not.toContain("hunter2");
+  // A real quote around the whole still ends the value.
+  expect(plain("run -e 'DB_PASSWORD=abc' -e 'X=1'")).toBe(`run -e 'DB_PASSWORD=${BAR}' -e 'X=1'`);
+});
+
 test("quotes inside quotes and stray apostrophes hide no less", () => {
   for (const text of [
     "don't set DB_PASSWORD='!a hunter2' here",
