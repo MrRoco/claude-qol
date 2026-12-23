@@ -31,6 +31,10 @@ const PASTED_SHARE = 0.6;
 // prompt has a structure of its own.
 const MIN_HEADINGS = 2;
 const MIN_LIST_ITEMS = 3;
+// A tidied text and its original share most words, an answer to it does not:
+// measured, at least 0.7 against at most 0.4. Few words say too little.
+const MIN_SHARED = 0.55;
+const MIN_WORDS = 10;
 const MAX_QUESTIONS = 3;
 // Keeps one odd question from filling the row; a real question is far shorter.
 const MAX_QUESTION_LENGTH = 300;
@@ -75,6 +79,8 @@ const TEXT_NOT_STARTED = "prompt-shaper could not start.";
 const TEXT_READY = "Brief ready in the prompt box. Edit and send it.";
 const TEXT_TIDY_READY = "Tidied text ready in the prompt box. Edit and send it.";
 const TEXT_FAILED = "Could not shape the prompt; your text is back in the box.";
+const TEXT_NOT_TIDIED =
+  "Could not tidy your text. It is back in the box: press Enter to send it.";
 const TEXT_CLEAR = "Your prompt is clear already: sent as it is.";
 const TEXT_CLEAR_IN_BOX =
   "Your prompt is clear already. Press Enter to send it.";
@@ -295,6 +301,25 @@ const isTidyRun = (
 ): boolean =>
   questions.length > 0 &&
   !answers.some((answer) => typeof answer === "string");
+
+const wordsOf = (text: string): Set<string> =>
+  new Set(text.toLowerCase().match(/\p{Script=Latin}{4,}/gu) ?? []);
+
+/**
+ * Whether a tidied text still is the person's own. A small model at times
+ * answers the text, or says it cannot do what it asks, where it should only
+ * rewrite it. Both texts must then consist mostly of words they share.
+ */
+const isSameText = (text: string, tidied: string): boolean => {
+  const before = wordsOf(text);
+  const after = wordsOf(tidied);
+  const shared = [...before].filter((word) => after.has(word)).length;
+
+  return (
+    before.size < MIN_WORDS ||
+    shared >= Math.max(before.size, after.size) * MIN_SHARED
+  );
+};
 
 /** The brief request's prompt: the original, then each answered question. */
 const briefPrompt = (
@@ -557,14 +582,15 @@ const putOriginalBack = async ($: Engine): Promise<void> => {
 /**
  * Ends `run` when it is still the active one. The brief (or tidied text) goes
  * to the prompt box; on Cancel, and when the prompt is clear already, the
- * original is sent as entered; on failure and `/clear` (`restore`) the
+ * original is sent as entered; a tidied text that is not the person's own
+ * (`untidied`) puts the original in the box, marked; on failure and `/clear` (`restore`) the
  * original goes back to the box. Taken synchronously, so a
  * late reply or a second press finds the run gone.
  */
 const endRun = async (
   $: Engine,
   run: number,
-  outcome: "brief" | "tidy" | "cancel" | "clear" | "restore" | "failed",
+  outcome: "brief" | "tidy" | "cancel" | "clear" | "untidied" | "restore" | "failed",
   brief = "",
 ): Promise<void> => {
   if (run !== activeRun) {
@@ -596,7 +622,7 @@ const endRun = async (
 
   // A brief, or an original whose send was refused, carries the marker:
   // pressing Enter then sends it unchanged instead of shaping it again.
-  const isMarked = isShaped || isSending;
+  const isMarked = isShaped || isSending || outcome === "untidied";
 
   if (await fillBox($, text, isMarked)) {
     if (isShaped && activeRun === null) {
@@ -612,6 +638,8 @@ const endRun = async (
       $.ui.toast(TEXT_TIDY_READY);
     } else if (outcome === "clear") {
       $.ui.toast(TEXT_CLEAR_IN_BOX);
+    } else if (outcome === "untidied") {
+      $.ui.toast(TEXT_NOT_TIDIED);
     } else if (outcome === "failed") {
       $.ui.toast(TEXT_FAILED);
     }
@@ -650,6 +678,12 @@ const writeBrief = async (
     prompt.length,
   );
   const brief = reply?.trim() ?? "";
+
+  if (brief !== "" && isTidy && !isSameText(text, brief)) {
+    await endRun($, run, "untidied");
+
+    return;
+  }
 
   await endRun(
     $,

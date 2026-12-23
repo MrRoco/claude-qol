@@ -21,6 +21,8 @@ const QUESTIONS_START =
 const BRIEF_START = "Rewrite the prompt into a brief for a coding assistant";
 const TIDY_START = "Rewrite the text so it reads clearly";
 const TIDY_READY = "Tidied text ready in the prompt box. Edit and send it.";
+const NOT_TIDIED =
+  "Could not tidy your text. It is back in the box: press Enter to send it.";
 const CLEAR = "Your prompt is clear already: sent as it is.";
 const CLEAR_IN_BOX = "Your prompt is clear already. Press Enter to send it.";
 const HINT =
@@ -407,6 +409,41 @@ test("Skip all only tidies the text, adding nothing", async ($, on) => {
   expect(tidy?.prompt).toBe(LONG);
   await engine.release();
   expect(engine.filled).toEqual([{ text: MARKED, mode: "replace" }]);
+  expect(engine.toasts).toEqual([TIDY_READY]);
+});
+
+test("a tidied text that is an answer to the prompt is not used", async ($, on) => {
+  const engine = world(on);
+  const loose =
+    "ok so i need something for the website, the client wants a contact form but also maybe a newsletter thing, not sure if that should be on the same page, they use mailchimp or maybe brevo, it needs to look nice on mobile, oh and the old form sent mails to the wrong address sometimes so that has to be fixed too, also they want to see the submissions somewhere, maybe in the CMS or just by mail, what do you think";
+  const tidied =
+    "I need something for the website. The client wants a contact form, and maybe a newsletter signup. I'm not sure if that should be on the same page. They use Mailchimp or maybe Brevo. It needs to look nice on mobile. The old form sometimes sent mails to the wrong address, so that has to be fixed too. They also want to see the submissions somewhere, maybe in the CMS or just by mail. What do you think?";
+  const wrong = [
+    "I'd put the newsletter signup in the footer, not on the contact page, use whichever provider they already pay for, and store every entry in the database with a notification as backup.",
+    // Quotes the prompt at length, around words of its own.
+    `I can't do this from here, because this session has no tools for reading files, so nothing was checked, changed or looked up. Please open the project first, then share the relevant folder, the current settings, both provider accounts, some examples and your preferred approach, after which I could start building. ${loose.slice(0, 260)}`,
+  ];
+  const skipAll = async (reply: string) => {
+    engine.filled.length = 0;
+    engine.toasts.length = 0;
+    engine.replies.push('{"questions": ["Which one?"]}', reply);
+    expect(await catchLong($, loose)).toEqual({ drop: DROP });
+    await onBand($, "terminal", async (ui) => {
+      await ui.press({ key: "skip-all" });
+    });
+    await settle();
+  };
+
+  for (const reply of wrong) {
+    await skipAll(reply);
+    // Marked, so Enter sends it as it is.
+    expect(engine.filled).toEqual([{ text: `>> ${loose}`, mode: "replace" }]);
+    expect(engine.toasts).toEqual([NOT_TIDIED]);
+    expect(await isRowEmpty($, "terminal")).toBe(true);
+  }
+
+  await skipAll(tidied);
+  expect(engine.filled).toEqual([{ text: `>> ${tidied}`, mode: "replace" }]);
   expect(engine.toasts).toEqual([TIDY_READY]);
 });
 

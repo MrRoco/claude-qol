@@ -27,7 +27,8 @@ prompt…`.
 - **Skipped everything? Only tidied.** When questions were asked and none was answered, there
   is nothing to build a brief on. The second request then only makes your text easier to read
   (order, grammar, short paragraphs or a list), in your language, with no sections and nothing
-  added.
+  added. Should the model answer your text instead of tidying it, your own text goes back in the
+  box, ready to send.
 - **Cancel sends your prompt as is.** **Cancel** (at any step) sends your original prompt
   exactly as you entered it, without shaping. Should that send be refused, the prompt goes back
   in the box with `>>` in front, so Enter sends it unchanged. A prompt with an `@file` mention
