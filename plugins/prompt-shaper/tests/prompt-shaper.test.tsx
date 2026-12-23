@@ -14,6 +14,7 @@ const BRIEF =
 const MARKED = `>> ${BRIEF}`;
 const DROP = "prompt-shaper is reading your prompt.";
 const READY = "Brief ready in the prompt box. Edit and send it.";
+const READY_ROW = "◇ prompt-shaper · the brief is in the prompt box";
 const FAILED = "Could not shape the prompt; your text is back in the box.";
 const QUESTIONS_START =
   "You review a prompt someone wants to send to a coding assistant.";
@@ -371,6 +372,11 @@ test("three questions: answer, skip, answer; the brief gets two Q/A pairs", asyn
     expect(engine.toasts).toEqual([READY]);
     // Nothing reached the chat: the answers were the mod's.
     expect(engine.entered).toEqual([]);
+    // Only the way back to the original is left, until it is closed.
+    expect(await rowText($, surface)).toBe(READY_ROW);
+    await onBand($, surface, async (ui) => {
+      await ui.press({ key: "close" });
+    });
     expect(await isRowEmpty($, surface)).toBe(true);
   }
 });
@@ -1001,4 +1007,223 @@ test("Cancel whose send throws puts the original back, marked", async ($, on) =>
 
   expect(engine.entered).toEqual([]);
   expect(engine.filled).toEqual([{ text: `>> ${LONG}`, mode: "replace" }]);
+});
+
+test("the reply's room and time grow with the prompt", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement one is here. ".repeat(280);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($, text);
+
+  // A rewrite is about as long as the text: well over 3 characters a token.
+  expect(engine.requests[1]?.maxTokens).toBeGreaterThan(text.length / 2);
+  expect(engine.requests[1]?.timeoutMs).toBeGreaterThan(30_000);
+});
+
+test("a prompt over 8,000 characters is sent as it is", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement. ".repeat(700);
+
+  const result = await submit($, text);
+  await settle();
+  expect(result.drop).toBeUndefined();
+  expect(result.text).toBe(text);
+  expect(engine.requests).toEqual([]);
+});
+
+test("/shape gives a text that is too long back, marked", async ($, on) => {
+  const engine = world(on);
+  const text = "Requirement. ".repeat(700).trim();
+
+  expect(await $.command.run({ ...SHAPE, args: text })).toEqual({
+    text: "This text is too long to shape (over 8,000 characters). It is back in the prompt box.",
+    isTextDisplayOnly: true,
+  });
+  await settle();
+  expect(engine.requests).toEqual([]);
+  expect(engine.filled).toEqual([{ text: `>> ${text}`, mode: "replace" }]);
+});
+
+test("Put original back swaps the brief for the original, once", async ($, on) => {
+  const engine = world(on);
+
+  for (const surface of SURFACES) {
+    for (const [box, expected] of [
+      [MARKED, `>> ${LONG}`],
+      // Text typed before the brief stays.
+      [`>> typed first\n\n${BRIEF}`, `>> typed first\n\n${LONG}`],
+      // An edited brief is kept, the original comes below it.
+      [`>> ${BRIEF.replace("importer", "exporter")}`, `>> ${BRIEF.replace("importer", "exporter")}\n\n${LONG}`],
+      ["", `>> ${LONG}`],
+    ] as const) {
+      engine.box = "";
+      engine.replies.push('{"questions": []}', BRIEF);
+      await catchLong($);
+      engine.filled.length = 0;
+      engine.box = box;
+
+      expect(await rowText($, surface)).toBe(READY_ROW);
+      await onBand($, surface, async (ui) => {
+        await ui.press({ key: "original" });
+        await settle();
+      });
+
+      expect(engine.filled).toEqual([{ text: expected, mode: "replace" }]);
+      expect(await isRowEmpty($, surface)).toBe(true);
+    }
+  }
+});
+
+test("a box that refuses the original shows it in the row", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+  engine.box = MARKED;
+  engine.isFillRefused = true;
+
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "original" });
+    await settle();
+  });
+  await onBand($, "terminal", async (ui) => {
+    expect((await ui.find({ type: "Text", text: /CSV importer/ }))?.text).toBe(
+      `>> ${LONG}`,
+    );
+  });
+});
+
+test("the way back goes once a prompt is sent; a slash command leaves it", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+
+  await submit($, "/help", { command: { name: "help", args: "" } });
+  expect(await rowText($, "terminal")).toBe(READY_ROW);
+
+  expect((await submit($, MARKED)).text).toBe(BRIEF);
+  await settle();
+  expect(await isRowEmpty($, "terminal")).toBe(true);
+});
+
+test("a new long prompt is caught while the way back still shows", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($);
+
+  engine.replies.push('{"questions": ["Which one?"]}');
+  expect(await catchLong($, `${LONG} Second.`)).toEqual({ drop: DROP });
+  expect(await rowText($, "terminal")).toBe("◇ prompt-shaper · question 1 of 1");
+});
+
+test("a resume into another chat ends a run, as /clear does", async ($, on) => {
+  const engine = world(on);
+  engine.replies.push('{"questions": ["Which one?"]}');
+  await catchLong($);
+
+  await $.session.end({
+    reason: "resume",
+    sessionId: "s1",
+    resume: {} as never,
+  });
+  await settle();
+  expect(engine.filled).toEqual([{ text: LONG, mode: "replace" }]);
+
+  // The next long prompt is caught again.
+  expect(await catchLong($)).toEqual({ drop: DROP });
+});
+
+test("a pasted trace, log or piece of code is sent as it is", async ($, on) => {
+  const engine = world(on);
+  const pastes = [
+    `Why does this fail?\nPHP Fatal error: Uncaught TypeError: x in /var/www/a.php:12\nStack trace:\n${Array.from({ length: 30 }, (_, i) => `#${i} /var/www/html/core/File${i}.php(${i}): run()`).join("\n")}`,
+    Array.from({ length: 12 }, (_, i) => `[2026-12-23 13:0${i % 10}:00] local.ERROR: Something went wrong again`).join("\n"),
+    `Make this shorter:\n${"  const total = items.length;\n  if (total > 0) {\n    run(total);\n  }\n".repeat(8)}`,
+  ];
+
+  for (const text of pastes) {
+    expect(text.length).toBeGreaterThan(400);
+    expect((await submit($, text)).text).toBe(text);
+  }
+
+  await settle();
+  expect(engine.requests).toEqual([]);
+
+  // A list of wishes is no log, also with a semicolon after each.
+  const list = Array.from({ length: 12 }, (_, i) => `- het formulier moet punt ${i} van de klant doen;`).join("\n");
+  expect(await submit($, `Bouw dit:\n${list}`)).toEqual({ drop: DROP });
+});
+
+test(">> after a blank line or space skips shaping too", async ($, on) => {
+  const engine = world(on);
+
+  expect((await submit($, `\n >> ${LONG}`)).text).toBe(LONG);
+  await settle();
+  expect(engine.requests).toEqual([]);
+});
+
+test("a dropped prompt that shows as a pasted-text label is cleared too", async ($, on) => {
+  const engine = world(on);
+  const rounds: [string, string, boolean][] = [
+    [LONG, "[Pasted text #1]", true],
+    [`Look: ${LONG}`, "Look: [Pasted text #2 +12 lines]", true],
+    // Other text stands beside the label: that is typed after the drop.
+    [LONG, "[Pasted text #1] and more", false],
+    [`Look: ${LONG}`, "See: [Pasted text #1]", false],
+  ];
+
+  for (const [entered, box, isCleared] of rounds) {
+    engine.box = box;
+    engine.filled.length = 0;
+    engine.replies.push('{"questions": ["Which one?"]}');
+    await catchLong($, entered);
+    await settle();
+
+    expect(engine.filled).toEqual(
+      isCleared ? [{ text: "", mode: "replace" }] : [],
+    );
+    await onBand($, "terminal", async (ui) => {
+      await ui.press({ key: "cancel" });
+    });
+    await settle();
+  }
+});
+
+test("the tags around a long paste stay out of the box and the requests", async ($, on) => {
+  const engine = world(on);
+  const tagged = `Build this:\n<pasted_content id="ab12">\n${LONG}\n</pasted_content id="ab12">`;
+  const plain = `Build this:\n${LONG}`;
+
+  engine.replies.push('{"questions": []}', BRIEF);
+  await catchLong($, tagged);
+  expect(engine.requests[0]?.prompt).toBe(
+    `Project folder: project\n\nPrompt:\n${plain}`,
+  );
+  expect(engine.requests[1]?.prompt).toBe(plain);
+
+  engine.box = MARKED;
+  engine.filled.length = 0;
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "original" });
+    await settle();
+  });
+  expect(engine.filled).toEqual([{ text: `>> ${plain}`, mode: "replace" }]);
+
+  // Cancel sends what was entered, tags and all, as Claude Code would.
+  engine.box = "";
+  engine.replies.push('{"questions": ["Which one?"]}');
+  await catchLong($, tagged);
+  await onBand($, "terminal", async (ui) => {
+    await ui.press({ key: "cancel" });
+  });
+  await settle();
+  expect(engine.entered).toEqual([tagged]);
+});
+
+test(">> as the first thing in a paste skips shaping", async ($, on) => {
+  const engine = world(on);
+  const text = `<pasted_content id="ab12">\n>> ${LONG}\n</pasted_content id="ab12">`;
+
+  expect((await submit($, text)).text).toBe(LONG);
+  await settle();
+  expect(engine.requests).toEqual([]);
 });

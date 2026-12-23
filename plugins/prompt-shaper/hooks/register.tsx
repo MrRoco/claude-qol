@@ -14,8 +14,19 @@ const DEFAULT_MIN_LENGTH = 400;
 const LOWEST_MIN_LENGTH = 100;
 const MODELS = ["haiku", "sonnet"] as const;
 const DEFAULT_MODEL = "haiku";
-const MAX_TOKENS = 2048;
+const MIN_TOKENS = 2048;
 const TIMEOUT_MS = 30_000;
+// A longer text passes unshaped: it is mostly pasted, and its rewrite would
+// take long and could be cut off.
+const MAX_LENGTH = 8000;
+// A rewrite is about as long as its text. A token is some 3 characters, so
+// half the characters leaves room to spare, plus some for the headings.
+const TOKENS_PER_CHARACTER = 0.5;
+const EXTRA_TOKENS = 1024;
+const MS_PER_CHARACTER = 5;
+// A text of at least this many lines, most of them code or log, is a paste.
+const MIN_PASTED_LINES = 8;
+const PASTED_SHARE = 0.6;
 const MAX_QUESTIONS = 3;
 // Keeps one odd question from filling the row; a real question is far shorter.
 const MAX_QUESTION_LENGTH = 300;
@@ -56,6 +67,11 @@ const TEXT_FAILED = "Could not shape the prompt; your text is back in the box.";
 const TEXT_READING = "◇ prompt-shaper · reading your prompt…";
 const TEXT_WRITING = "◇ prompt-shaper · writing the brief…";
 const TEXT_TIDYING = "◇ prompt-shaper · tidying your text…";
+const TEXT_BRIEF_ROW = "◇ prompt-shaper · the brief is in the prompt box";
+const TEXT_TIDY_ROW =
+  "◇ prompt-shaper · the tidied text is in the prompt box";
+const TEXT_TOO_LONG =
+  "This text is too long to shape (over 8,000 characters). It is back in the prompt box.";
 const TEXT_ANSWER_HINT =
   "Answer in the prompt box and press Enter. Start with >> to send Claude a message instead.";
 const answerNoted = (number: number, total: number): string =>
@@ -88,6 +104,10 @@ let original: string | null = null;
 // The text the held row shows when the prompt box refused it.
 let heldText: string | null = null;
 
+// The original a brief in the box replaced, until a prompt is sent.
+let replaced: { original: string; brief: string; isTidy: boolean } | null =
+  null;
+
 type Settings = { minLength: number; model: string };
 
 /** The options, each falling back to its default when missing or out of range. */
@@ -116,6 +136,38 @@ const safely = async (work: () => Promise<void>): Promise<void> => {
   } catch {
     // Nothing is logged: the prompt may hold client details.
   }
+};
+
+// A list item is prose, whatever it ends in.
+const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s/;
+const PASTED_LINE = [
+  // A stack frame: `#3 /var/…`, `at run (…)`, `File "x.py", line 3`.
+  /^\s*(?:#\d+\s|at\s+\S+[ (:]|File ")/,
+  // A log line: a date, a time or a [tag] first.
+  /^\s*\[?(?:\d{4}-\d{2}-\d{2}|\d{1,2}[:/.-]\d{2}[:/.-]\d{2})/,
+  /^\s*\[[\w .:-]+\]\s/,
+  // `src/app.ts:12`, `… on line 12`, `TypeError: …`.
+  /^\s*[\w./-]+\.\w{1,5}:\d+/,
+  /\bon line \d+/,
+  /\b\w*(?:Error|Exception|Warning)\b.*:/,
+  // Code, markup, JSON and diffs.
+  /[;{}]\s*$/,
+  /^\s*(?:[<}\])]|\/\/|\/\*|"[\w-]+"\s*:|[+@]{1,2}\s?\S)/,
+];
+
+/** Whether most lines are a log, a trace or code: nothing to rewrite. */
+const looksPasted = (text: string): boolean => {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const pasted = lines.filter(
+    (line) =>
+      !LIST_ITEM.test(line) &&
+      PASTED_LINE.some((pattern) => pattern.test(line)),
+  );
+
+  return (
+    lines.length >= MIN_PASTED_LINES &&
+    pasted.length >= lines.length * PASTED_SHARE
+  );
 };
 
 /** The last part of a path, for the one line of context the model gets. */
@@ -202,20 +254,28 @@ const briefPrompt = (
   return pairs.length === 0 ? text : `${text}\n\nAnswers:\n${pairs.join("\n")}`;
 };
 
-/** One side request; the reply's text, or null when it was not answered. */
+/**
+ * One side request; the reply's text, or null when it was not answered.
+ * `rewritten` is how long a text the reply rewrites: a reply that runs out of
+ * room comes back as answered, so it gets room and time to match.
+ */
 const ask = async (
   $: Engine,
   settings: Settings,
   system: string,
   prompt: string,
+  rewritten = 0,
 ): Promise<string | null> => {
   try {
     const result = await $.model.complete({
       model: settings.model,
       system,
       prompt,
-      maxTokens: MAX_TOKENS,
-      timeoutMs: TIMEOUT_MS,
+      maxTokens: Math.max(
+        MIN_TOKENS,
+        Math.ceil(rewritten * TOKENS_PER_CHARACTER) + EXTRA_TOKENS,
+      ),
+      timeoutMs: TIMEOUT_MS + rewritten * MS_PER_CHARACTER,
     });
 
     return result.isAnswered ? result.text : null;
@@ -288,6 +348,46 @@ const fillBox = async (
   }
 };
 
+// Claude Code wraps a longer paste in these tags in the submitted prompt.
+const PASTE_TAGS =
+  /<pasted_content id="([^"\n]{1,40})">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g;
+
+/** The text as the person knows it: a paste without the tags around it. */
+const withoutPasteTags = (text: string): string =>
+  text.replace(PASTE_TAGS, (_match, _id: string, pasted: string) => pasted);
+
+// How the box shows a longer paste, while the submitted prompt holds its text.
+const PASTE_LABEL = /\[Pasted text #\d+(?: \+\d+ lines?)?\]/;
+
+/** Whether the box holds `target`, with any paste in it shown as its label. */
+const isSameDraft = (draft: string, target: string): boolean => {
+  const parts = draft.split(PASTE_LABEL);
+  const first = parts[0] ?? "";
+  const last = parts[parts.length - 1] ?? "";
+
+  if (parts.length === 1) {
+    return draft === target;
+  }
+  if (!target.startsWith(first)) {
+    return false;
+  }
+
+  // The parts between the labels must follow each other in the prompt.
+  let from = first.length;
+
+  for (const part of parts.slice(1, -1)) {
+    const at = target.indexOf(part, from);
+
+    if (at === -1) {
+      return false;
+    }
+
+    from = at + part.length;
+  }
+
+  return target.length - last.length >= from && target.endsWith(last);
+};
+
 /**
  * Empties the prompt box of a prompt the guard just dropped, so the person
  * can type an answer at once. The engine puts the text back after the hook
@@ -301,7 +401,7 @@ const clearDropped = async ($: Engine, dropped: string): Promise<void> => {
     await $.clock.sleep(CLEAR_STEP_MS);
     const draft = (await $.prompt.read()).text.trim();
 
-    if (draft === target) {
+    if (isSameDraft(draft, target)) {
       await $.prompt.fill({ text: "", mode: "replace" });
 
       return;
@@ -339,6 +439,65 @@ const sendOriginal = async ($: Engine, text: string): Promise<boolean> => {
 };
 
 /**
+ * Shows a text the box refused in the row instead, so it is not lost. Only
+ * while no new run started during the fill.
+ */
+const holdText = async ($: Engine, text: string): Promise<void> => {
+  if (activeRun !== null) {
+    return;
+  }
+
+  heldText = text;
+  await safely(async () => {
+    await update($, stepAtom, (step) => (step === "idle" ? "held" : step));
+  });
+};
+
+/** Forgets the original a brief replaced, and closes the row offering it. */
+const dropReplaced = async ($: Engine): Promise<void> => {
+  if (replaced === null) {
+    return;
+  }
+
+  replaced = null;
+  await update($, stepAtom, (step) => (step === "ready" ? "idle" : step));
+};
+
+/**
+ * Swaps the brief in the prompt box for the original. Text around the brief
+ * stays; when the brief was edited the original goes below it. Marked with
+ * `>>`, so Enter sends it unchanged.
+ */
+const putOriginalBack = async ($: Engine): Promise<void> => {
+  const kept = replaced;
+
+  if (kept === null) {
+    return;
+  }
+
+  await dropReplaced($);
+  let isFilled = false;
+
+  try {
+    const draft = (await $.prompt.read()).text;
+
+    if (draft.includes(kept.brief)) {
+      // A function, as `$&` in the original must not be read as a pattern.
+      const text = withMarker(draft.replace(kept.brief, () => kept.original));
+      isFilled = (await $.prompt.fill({ text, mode: "replace" })).isFilled;
+    } else {
+      isFilled = await fillBox($, kept.original, true);
+    }
+  } catch {
+    isFilled = false;
+  }
+
+  if (!isFilled) {
+    await holdText($, withMarker(kept.original));
+  }
+};
+
+/**
  * Ends `run` when it is still the active one. The brief (or tidied text) goes
  * to the prompt box; on Cancel the original is sent as entered; on failure and `/clear`
  * (`restore`) the original goes back to the box. Taken synchronously, so a
@@ -356,7 +515,9 @@ const endRun = async (
 
   activeRun = null;
   const isShaped = outcome === "brief" || outcome === "tidy";
-  const text = isShaped ? brief : (original ?? "");
+  const entered = original ?? "";
+  const plain = withoutPasteTags(entered);
+  const text = isShaped ? brief : plain;
   original = null;
 
   await safely(() => resetState($));
@@ -365,7 +526,7 @@ const endRun = async (
     return;
   }
 
-  if (outcome === "cancel" && (await sendOriginal($, text))) {
+  if (outcome === "cancel" && (await sendOriginal($, entered))) {
     return;
   }
 
@@ -374,6 +535,13 @@ const endRun = async (
   const isMarked = isShaped || outcome === "cancel";
 
   if (await fillBox($, text, isMarked)) {
+    if (isShaped && activeRun === null) {
+      replaced = { original: plain, brief, isTidy: outcome === "tidy" };
+      await safely(async () => {
+        await update($, stepAtom, (step) => (step === "idle" ? "ready" : step));
+      });
+    }
+
     if (outcome === "brief") {
       $.ui.toast(TEXT_READY);
     } else if (outcome === "tidy") {
@@ -385,15 +553,8 @@ const endRun = async (
     return;
   }
 
-  // The box refused it: the row shows the text instead, so it is not lost.
-  // Only while no new run started during the fill.
-  if (activeRun === null) {
-    // A brief keeps its marker here too, so copying and sending it passes.
-    heldText = isMarked ? withMarker(text) : text;
-    await safely(async () => {
-      await update($, stepAtom, (step) => (step === "idle" ? "held" : step));
-    });
-  }
+  // A brief keeps its marker here too, so copying and sending it passes.
+  await holdText($, isMarked ? withMarker(text) : text);
 };
 
 /**
@@ -405,20 +566,22 @@ const writeBrief = async (
   settings: Settings,
   run: number,
 ): Promise<void> => {
-  const text = original;
-
-  if (run !== activeRun || text === null) {
+  if (run !== activeRun || original === null) {
     return;
   }
+
+  const text = withoutPasteTags(original);
 
   const questions = await read($, questionsAtom);
   const answers = await read($, answersAtom);
   const isTidy = isTidyRun(questions, answers);
+  const prompt = isTidy ? text : briefPrompt(text, questions, answers);
   const reply = await ask(
     $,
     settings,
     isTidy ? TIDY_SYSTEM : BRIEF_SYSTEM,
-    isTidy ? text : briefPrompt(text, questions, answers),
+    prompt,
+    prompt.length,
   );
   const brief = reply?.trim() ?? "";
 
@@ -454,11 +617,11 @@ const readPrompt = async (
   settings: Settings,
   run: number,
 ): Promise<void> => {
-  const text = original;
-
-  if (run !== activeRun || text === null) {
+  if (run !== activeRun || original === null) {
     return;
   }
+
+  const text = withoutPasteTags(original);
 
   let folder = "";
 
@@ -526,7 +689,7 @@ const startRun = async (
         return "reading";
       }
 
-      if (step !== "idle" || activeRun !== null) {
+      if ((step !== "idle" && step !== "ready") || activeRun !== null) {
         return step;
       }
 
@@ -535,6 +698,7 @@ const startRun = async (
       activeRun = claimed;
       original = text;
       heldText = null;
+      replaced = null;
 
       return "reading";
     });
@@ -677,9 +841,11 @@ const cancel = async ($: Engine, run: number | null): Promise<void> => {
     return;
   }
 
-  // A row with no run behind it (lost in a reload, or a held text): close it.
+  // A row with no run behind it (lost in a reload, a held text, or the way
+  // back to the original): close it.
   if (activeRun === null) {
     heldText = null;
+    replaced = null;
     await resetState($);
   }
 };
@@ -707,13 +873,15 @@ export const register: Register = (on, options) => {
     return next(e);
   });
 
-  // `/clear` wipes `$.state`: a run under way ends and its prompt goes back.
+  // `/clear` and a resume into another chat wipe `$.state`: a run under way
+  // ends and its prompt goes back.
   on("session.end", ($, e, next) => {
-    if (e.reason === "clear") {
+    if (e.reason === "clear" || e.reason === "resume") {
       heldText = null;
+      void safely(() => dropReplaced($));
 
       if (activeRun !== null) {
-        // Back to the box, never sent: the person just cleared the session.
+        // Back to the box, never sent: the person just left that chat.
         void safely(() => endRun($, activeRun ?? 0, "restore"));
       }
     }
@@ -729,14 +897,22 @@ export const register: Register = (on, options) => {
       e.isMeta !== true &&
       e.command === undefined;
 
-    if (isTyped && e.text.startsWith(SEND_AS_IS)) {
-      return next({ ...e, text: stripMarker(e.text) });
+    const raw = e.text.trimStart();
+    // Pasted, the marker stands inside the paste's tags: they go with it.
+    const typed = raw.startsWith(SEND_AS_IS)
+      ? raw
+      : withoutPasteTags(raw).trimStart();
+
+    if (isTyped && typed.startsWith(SEND_AS_IS)) {
+      void safely(() => dropReplaced($));
+
+      return next({ ...e, text: stripMarker(typed) });
     }
 
     // While a question is open, a prompt typed in the box is its answer,
     // also when typed while a turn runs. One with images passes on.
     const answerRun = activeRun;
-    const answer = e.text.trim();
+    const answer = withoutPasteTags(e.text).trim();
 
     if (
       isTyped &&
@@ -771,9 +947,15 @@ export const register: Register = (on, options) => {
       e.turnId === undefined &&
       (e.attachments === undefined || e.attachments.length === 0) &&
       activeRun === null &&
-      e.text.trim().length >= settings.minLength;
+      e.text.trim().length >= settings.minLength &&
+      e.text.trim().length <= MAX_LENGTH &&
+      !looksPasted(e.text);
 
     if (!isCandidate) {
+      if (isTyped) {
+        void safely(() => dropReplaced($));
+      }
+
       return next(e);
     }
 
@@ -797,10 +979,21 @@ export const register: Register = (on, options) => {
   });
 
   on("command.run", { command: COMMAND }, async ($, e) => {
-    const text = e.args.trim();
+    const text = withoutPasteTags(e.args).trim();
 
     if (text === "") {
       return { text: TEXT_USAGE, isTextDisplayOnly: true };
+    }
+
+    if (text.length > MAX_LENGTH) {
+      // The command took the text out of the box: it goes back, marked.
+      void safely(async () => {
+        if (!(await fillBox($, text, true))) {
+          await holdText($, withMarker(text));
+        }
+      });
+
+      return { text: TEXT_TOO_LONG, isTextDisplayOnly: true };
     }
 
     const isStarted = await startRun($, settings, text);
@@ -817,7 +1010,14 @@ export const register: Register = (on, options) => {
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const step: Step = await read($, stepAtom);
 
-    if (step === "idle" || e.props.hasSurvey) {
+    const kept = replaced;
+
+    // `ready` without its original (a reload) has nothing left to offer.
+    if (
+      step === "idle" ||
+      (step === "ready" && kept === null) ||
+      e.props.hasSurvey
+    ) {
       return next(e);
     }
 
@@ -848,6 +1048,20 @@ export const register: Register = (on, options) => {
       "Close",
       () => void safely(() => cancel($, null)),
     );
+
+    if (step === "ready") {
+      return (
+        <Box flexDirection="row" width={columns}>
+          {lead(kept?.isTidy === true ? TEXT_TIDY_ROW : TEXT_BRIEF_ROW)}
+          {button(
+            "original",
+            "Put original back",
+            () => void safely(() => putOriginalBack($)),
+          )}
+          {closeButton}
+        </Box>
+      );
+    }
 
     if (step === "held") {
       return (

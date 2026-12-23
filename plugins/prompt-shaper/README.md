@@ -16,6 +16,9 @@ prompt…`.
   the sections `## Task`, `## Context`, `## Constraints` and `## Done when`, in the language you
   wrote in, using your answers. It lands in the prompt box for you to read, edit and send
   yourself. If you typed something in the box meanwhile, the brief is added below it.
+- **Your original is one press away.** While the brief is in the box, the row offers
+  **Put original back**, which swaps the brief for the prompt you typed. If you edited the brief,
+  the original is added below it. The row goes away when you send a prompt or press **Close**.
 - **Skipped everything? Only tidied.** When questions were asked and none was answered, there
   is nothing to build a brief on. The second request then only makes your text easier to read
   (order, grammar, short paragraphs or a list), in your language, with no sections and nothing
@@ -40,7 +43,7 @@ claude plugin install prompt-shaper@qol
 
 ## Use
 
-- **Send as is:** start a prompt with `>>` to skip shaping. The marker (and one space after it)
+- **Send as is:** start a prompt with `>>` to skip shaping. The marker (with the space around it)
   is removed, the rest is sent unchanged, however long.
 - **Sending the brief:** the brief lands in the prompt box with `>>` in front, so sending it
   does not shape it again. Remove the marker to have it shaped once more.
@@ -49,6 +52,8 @@ claude plugin install prompt-shaper@qol
 - Only prompts you type (or paste) in the prompt box while Claude is idle are caught. Slash
   commands, prompts with images or files, prompts queued while Claude works, and prompts from
   other sources (task notifications, other mods, `claude -p`) pass untouched.
+- A prompt that is mostly a pasted log, stack trace or code passes untouched too, and so does
+  one of more than 8,000 characters. `/shape` with a text that long puts it back in the box.
 
 ## Settings
 
@@ -71,11 +76,15 @@ and show in `/usage` as mod model calls.
 - Your prompt, your answers and the name of the project folder (not its path or files) are sent
   to Anthropic in those two requests: the same provider your chat already uses. If your prompt
   holds client data, it goes where your chat messages go anyway.
-- The prompt is kept only in the running mod's memory until the brief is in the box or the run
-  ends. Nothing is written to disk, logged or stored; the toasts are fixed texts.
+- The prompt is kept only in the running mod's memory until you send a prompt after the brief,
+  close the row, or the run ends. Nothing is written to disk, logged or stored; the toasts are fixed texts.
 
 ## Limits
 
+- A long prompt takes longer: writing the brief may take up to a minute or so near the
+  8,000-character limit.
+- Whether a prompt is a pasted log or code is a guess from its lines. If it guesses wrong, use
+  `/shape` to shape it anyway, or `>>` to skip shaping.
 - Reloading the mod while a prompt is being shaped loses that run: the row then says so and
   offers **Close**. Your prompt may need to be typed again.
 - Claude Code keeps a held prompt (or an answer) in the prompt box. prompt-shaper empties the
